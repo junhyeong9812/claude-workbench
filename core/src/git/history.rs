@@ -531,7 +531,8 @@ fn read_side(root: &str, rev: &CompareRev, path: &str, limit: u64) -> Result<Fil
 
 /// One file's two sides: the left at `old_path` (renames) or `path`, the right at
 /// `path`, each read from the pinned revision [`compare_files`] returned. A file
-/// missing on a side is [`FileSide::Absent`], not an error.
+/// missing on one side is [`FileSide::Absent`], not an error; missing on both
+/// sides is an error (no listed change can look like that).
 pub fn compare_file(
     cwd: &str,
     left: &CompareRev,
@@ -555,10 +556,17 @@ fn compare_file_limited(
         check_rel_path(o)?;
     }
     let root = repo_root(cwd)?;
-    Ok(ComparePair {
+    let pair = ComparePair {
         left: read_side(&root, left, old_path.unwrap_or(path), limit)?,
         right: read_side(&root, right, path, limit)?,
-    })
+    };
+    // A listed change always exists on at least one side. Nothing on both means
+    // the path was not found (stale list, a name mangled by lossy UTF-8, a UI
+    // bug) — an empty diff would hide that.
+    if pair.left == FileSide::Absent && pair.right == FileSide::Absent {
+        return Err(format!("양쪽 어디에서도 파일을 찾지 못했습니다: {path}"));
+    }
+    Ok(pair)
 }
 
 #[cfg(test)]
@@ -1028,6 +1036,27 @@ mod tests {
         std::fs::write(d.join(".git").join(&br), "0000000000000000000000000000000000000001\n").unwrap();
         let r = compare_files(cwd, &CompareTarget::Worktree);
         assert!(r.is_err(), "broken HEAD answered as a list: {:?}", r.map(|l| l.files));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_found_on_neither_side_is_an_error_not_an_empty_diff() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = init_repo("neither");
+        let cwd = d.to_str().unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        std::fs::write(d.join(name), "a\n").unwrap();
+        commit_all(cwd, "init");
+        std::fs::write(d.join(name), "b\n").unwrap();
+        // The listed name went through lossy UTF-8, so it names nothing on disk or in the tree.
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        let f = &list.files[0];
+        let r = compare_file(cwd, &list.left, &list.right, &f.path, f.old_path.as_deref());
+        assert!(r.as_ref().is_err_and(|e| e.contains(&f.path)), "path {:?} answered {:?}", f.path, r);
+        // A stale entry (path that never existed) is the same error.
+        let r = compare_file(cwd, &list.left, &list.right, "never.txt", None);
+        assert!(r.is_err(), "{r:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
