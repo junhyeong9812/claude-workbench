@@ -237,6 +237,30 @@ pub fn git_commit_file_content(cwd: String, hash: String, path: String) -> Resul
     core_lib::git::commit_file_content(&cwd, &hash, &path).map_err(AppError::new)
 }
 
+/// Changed files of a review scope (uncommitted work / one commit / the current
+/// branch vs its base) with both sides pinned — the review diff viewer's list.
+/// Read-only.
+#[tauri::command]
+pub fn git_compare_files(
+    cwd: String,
+    target: core_lib::git::CompareTarget,
+) -> Result<core_lib::git::CompareList, AppError> {
+    core_lib::git::compare_files(&cwd, &target).map_err(AppError::new)
+}
+
+/// One file's left/right content at the sides `git_compare_files` pinned — loaded
+/// per file on demand. Read-only.
+#[tauri::command]
+pub fn git_compare_file(
+    cwd: String,
+    left: core_lib::git::CompareRev,
+    right: core_lib::git::CompareRev,
+    path: String,
+    old_path: Option<String>,
+) -> Result<core_lib::git::ComparePair, AppError> {
+    core_lib::git::compare_file(&cwd, &left, &right, &path, old_path.as_deref()).map_err(AppError::new)
+}
+
 #[tauri::command]
 pub fn git_tags(cwd: String) -> Result<Vec<String>, AppError> {
     core_lib::git::tags(&cwd).map_err(AppError::new)

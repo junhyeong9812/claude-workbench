@@ -261,6 +261,8 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
             commands::git::git_commit_files,
             commands::git::git_commit_file_diff,
             commands::git::git_commit_file_content,
+            commands::git::git_compare_files,
+            commands::git::git_compare_file,
             commands::git::git_tags,
             commands::git::git_create_tag,
             commands::git::git_delete_tag,
