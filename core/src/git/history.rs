@@ -456,8 +456,20 @@ fn classify(bytes: Vec<u8>) -> FileSide {
 }
 
 /// `path` as stored in commit `hash`. `ls-tree -l` gives type and size first, so
-/// an over-limit blob is never read.
-fn read_blob(root: &str, hash: &str, path: &str, limit: u64) -> Result<FileSide, String> {
+/// an over-limit raw blob is never read.
+///
+/// `worktree_form`: the other side is the disk, so convert the blob the way a
+/// checkout would (`cat-file --filters`: smudge filters, eol) — otherwise a
+/// CRLF checkout shows every line changed. The limit and the binary test then
+/// apply to the converted bytes (conversion can change the size either way). A
+/// failing filter is an error, never a silent fall back to the raw blob.
+fn read_blob(
+    root: &str,
+    hash: &str,
+    path: &str,
+    limit: u64,
+    worktree_form: bool,
+) -> Result<FileSide, String> {
     let c = resolve_commit(root, hash)?;
     let out = run_git(root, &["ls-tree", "-l", "-z", &c, "--", path])?;
     // `<mode> <type> <oid> <size>\t<path>\0` — pick the entry naming exactly `path`.
@@ -470,6 +482,19 @@ fn read_blob(root: &str, hash: &str, path: &str, limit: u64) -> Result<FileSide,
     };
     let f: Vec<&str> = meta.split_whitespace().collect();
     match f.as_slice() {
+        // Symlinks are checked out as links, unfiltered — keep their raw blob.
+        [mode, "blob", oid, _] if worktree_form && *mode != "120000" => {
+            let path_arg = format!("--path={path}");
+            let bytes = run_git_bytes(root, &["cat-file", "--filters", &path_arg, oid])
+                .map_err(|e| format!("작업트리 형태로 변환하지 못했습니다: {path} ({e})"))?;
+            if bytes.len() as u64 > limit {
+                return Ok(FileSide::TooLarge {
+                    size: bytes.len() as u64,
+                    limit,
+                });
+            }
+            Ok(classify(bytes))
+        }
         [_, "blob", oid, size] => {
             let size: u64 = size.parse().map_err(|_| format!("크기를 읽지 못했습니다: {path}"))?;
             if size > limit {
@@ -531,10 +556,16 @@ fn read_disk(root: &str, path: &str, limit: u64) -> Result<FileSide, String> {
     Ok(classify(bytes))
 }
 
-fn read_side(root: &str, rev: &CompareRev, path: &str, limit: u64) -> Result<FileSide, String> {
+fn read_side(
+    root: &str,
+    rev: &CompareRev,
+    path: &str,
+    limit: u64,
+    worktree_form: bool,
+) -> Result<FileSide, String> {
     match rev {
         CompareRev::Absent => Ok(FileSide::Absent),
-        CompareRev::Commit { hash } => read_blob(root, hash, path, limit),
+        CompareRev::Commit { hash } => read_blob(root, hash, path, limit, worktree_form),
         CompareRev::Worktree => read_disk(root, path, limit),
     }
 }
@@ -543,6 +574,10 @@ fn read_side(root: &str, rev: &CompareRev, path: &str, limit: u64) -> Result<Fil
 /// `path`, each read from the pinned revision [`compare_files`] returned. A file
 /// missing on one side is [`FileSide::Absent`], not an error; missing on both
 /// sides is an error (no listed change can look like that).
+///
+/// In the worktree scope (`right` is the disk) both sides are in working-tree
+/// form: the left blob is converted as a checkout would write it (eol, smudge
+/// filters). Commit-to-commit sides are raw blobs (both already the same form).
 pub fn compare_file(
     cwd: &str,
     left: &CompareRev,
@@ -566,9 +601,11 @@ fn compare_file_limited(
         check_rel_path(o)?;
     }
     let root = repo_root(cwd)?;
+    // Worktree scope: both sides in working-tree form (see `read_blob`).
+    let worktree_form = *right == CompareRev::Worktree;
     let pair = ComparePair {
-        left: read_side(&root, left, old_path.unwrap_or(path), limit)?,
-        right: read_side(&root, right, path, limit)?,
+        left: read_side(&root, left, old_path.unwrap_or(path), limit, worktree_form)?,
+        right: read_side(&root, right, path, limit, worktree_form)?,
     };
     // A listed change always exists on at least one side. Nothing on both means
     // the path was not found (stale list, a name mangled by lossy UTF-8, a UI
@@ -1084,6 +1121,58 @@ mod tests {
         assert_eq!(files_of(&list), vec![e("M", "f.txt", None), e("M", "g.txt", None)]);
         let p = compare_file(cwd, &list.left, &list.right, "g.txt", None).unwrap();
         assert_eq!(p, ComparePair { left: text("g\n"), right: text("g2\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn worktree_scope_reads_the_left_side_in_working_tree_form() {
+        let d = init_repo("eol");
+        let cwd = d.to_str().unwrap();
+        write(&d, ".gitattributes", b"a.txt text eol=crlf\n");
+        write(&d, "a.txt", b"x\ny\n");
+        let c = commit_all(cwd, "init");
+        std::fs::remove_file(d.join("a.txt")).unwrap();
+        run_git(cwd, &["checkout", "--", "a.txt"]).unwrap();
+        assert_eq!(std::fs::read(d.join("a.txt")).unwrap(), b"x\r\ny\r\n");
+        write(&d, "a.txt", b"x\r\nz\r\n");
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        let p = compare_file(cwd, &list.left, &list.right, "a.txt", None).unwrap();
+        // Only the second line differs.
+        assert_eq!(p, ComparePair { left: text("x\r\ny\r\n"), right: text("x\r\nz\r\n") });
+        // Commit-to-commit stays raw (the stored, normalized blob).
+        let raw = compare_file(cwd, &CompareRev::Absent, &CompareRev::Commit { hash: c }, "a.txt", None).unwrap();
+        assert_eq!(raw.right, text("x\ny\n"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn worktree_form_applies_the_size_limit_after_conversion() {
+        let d = init_repo("eolsize");
+        let cwd = d.to_str().unwrap();
+        write(&d, ".gitattributes", b"a.txt text eol=crlf\n");
+        write(&d, "a.txt", b"1\n2\n3\n4\n5\n"); // 10 bytes stored, 15 checked out
+        commit_all(cwd, "init");
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        let p = compare_file_limited(cwd, &list.left, &CompareRev::Worktree, "a.txt", None, 14).unwrap();
+        assert_eq!(p.left, FileSide::TooLarge { size: 15, limit: 14 });
+        let p = compare_file_limited(cwd, &list.left, &CompareRev::Worktree, "a.txt", None, 15).unwrap();
+        assert_eq!(p.left, text("1\r\n2\r\n3\r\n4\r\n5\r\n"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failing_checkout_filter_is_an_error_not_the_raw_blob() {
+        let d = init_repo("filter");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        commit_all(cwd, "init");
+        write(&d, ".gitattributes", b"a.txt filter=broken\n");
+        run_git(cwd, &["config", "filter.broken.clean", "cat"]).unwrap(); // `diff` needs clean
+        run_git(cwd, &["config", "filter.broken.smudge", "false"]).unwrap();
+        run_git(cwd, &["config", "filter.broken.required", "true"]).unwrap();
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        let r = compare_file(cwd, &list.left, &list.right, "a.txt", None);
+        assert!(r.as_ref().is_err_and(|e| e.contains("a.txt")), "{r:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
