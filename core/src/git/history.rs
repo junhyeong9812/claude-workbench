@@ -295,9 +295,21 @@ fn repo_root(cwd: &str) -> Result<String, String> {
         .map_err(|_| "git 저장소가 아닙니다".to_string())
 }
 
-/// HEAD's commit hash, or `None` when HEAD is unborn (no commits yet).
-fn head_commit(root: &str) -> Option<String> {
-    run_git(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).ok()
+/// HEAD's commit hash, or `None` only when HEAD is unborn (its branch ref does
+/// not exist yet). A ref that exists but does not reach a commit (corrupt / a
+/// missing object) is an error — not "no commits", which would list every file
+/// as added.
+fn head_commit(root: &str) -> Result<Option<String>, String> {
+    // Unpeeled `--verify HEAD` succeeds whenever the ref exists, even if its
+    // object is missing; it fails only when the ref itself is absent.
+    let unborn = run_git(root, &["symbolic-ref", "-q", "HEAD"]).is_ok()
+        && run_git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err();
+    if unborn {
+        return Ok(None);
+    }
+    run_git(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+        .map(Some)
+        .map_err(|_| "HEAD 가 커밋을 가리키지 않습니다 (손상된 ref)".to_string())
 }
 
 /// The branch comparison's base: `origin/HEAD`'s target, else local `main`, else
@@ -351,7 +363,7 @@ pub fn compare_files(cwd: &str, target: &CompareTarget) -> Result<CompareList, S
     let mut list = match target {
         CompareTarget::Worktree => {
             let untracked = ["ls-files", "-z", "--others", "--exclude-standard"];
-            match head_commit(root) {
+            match head_commit(root)? {
                 Some(head) => {
                     // Porcelain `diff` (not `diff-index`): it refreshes stat info in
                     // memory, so a touched-but-unchanged file is not listed as M.
@@ -393,7 +405,7 @@ pub fn compare_files(cwd: &str, target: &CompareTarget) -> Result<CompareList, S
         }
         CompareTarget::Branch => {
             let base = branch_base(root)?;
-            let head = head_commit(root).ok_or_else(|| "HEAD 에 커밋이 없습니다".to_string())?;
+            let head = head_commit(root)?.ok_or_else(|| "HEAD 에 커밋이 없습니다".to_string())?;
             let mb = run_git(root, &["merge-base", &base.hash, &head])
                 .map_err(|_| format!("{} 와 HEAD 의 공통 조상이 없습니다", base.name))?;
             CompareList {
@@ -1003,6 +1015,19 @@ mod tests {
         let err = compare_file(cwd, &CompareRev::Absent, &CompareRev::Commit { hash: head }, "sub", None)
             .unwrap_err();
         assert!(err.contains("서브모듈"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_head_ref_that_does_not_reach_a_commit_is_an_error_not_an_unborn_repository() {
+        let d = init_repo("brokenhead");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        commit_all(cwd, "init");
+        let br = run_git(cwd, &["symbolic-ref", "HEAD"]).unwrap();
+        std::fs::write(d.join(".git").join(&br), "0000000000000000000000000000000000000001\n").unwrap();
+        let r = compare_files(cwd, &CompareTarget::Worktree);
+        assert!(r.is_err(), "broken HEAD answered as a list: {:?}", r.map(|l| l.files));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
