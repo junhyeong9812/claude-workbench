@@ -277,7 +277,9 @@ pub enum FileSide {
     Text { text: String },
     /// A NUL in the first 8000 bytes, or not valid UTF-8. Not loaded as text.
     Binary { size: u64 },
-    /// Bigger than `limit` bytes — not loaded at all (not truncated).
+    /// Bigger than `limit` bytes — not loaded at all (not truncated). `size` is
+    /// exact for a raw blob; in working-tree form (and a file that grew while
+    /// read) reading stops at `limit + 1`, so `size` may be only a lower bound.
     TooLarge { size: u64, limit: u64 },
 }
 
@@ -442,6 +444,66 @@ fn check_rel_path(p: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Output of [`run_git_capped`].
+#[derive(Debug, PartialEq)]
+enum Capped {
+    /// The whole output (at most `limit` bytes), git exited 0.
+    Within(Vec<u8>),
+    /// More than `limit` bytes: reading stopped after `read` (= limit + 1) bytes
+    /// and git was killed.
+    Over { read: u64 },
+}
+
+/// Most stderr kept for an error message; the rest is drained and dropped so a
+/// chatty git/filter can never block on a full pipe.
+const STDERR_CAP: u64 = 64 * 1024;
+
+/// `git <args>` reading at most `limit + 1` bytes of stdout — memory stays bounded
+/// whatever the output size (e.g. a smudge filter inflating a tiny blob). Over
+/// the limit, git is killed and reaped without looking at its exit status (that
+/// kill is not a failure). Within it, a non-zero exit is `Err(stderr)`.
+fn run_git_capped(cwd: &str, args: &[&str], limit: u64) -> Result<Capped, String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("git")
+        .arg("--literal-pathspecs")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git 실행 실패: {e}"))?;
+    let mut stderr = child.stderr.take().ok_or("stderr 파이프 실패")?;
+    let err_reader = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let _ = (&mut stderr).take(STDERR_CAP).read_to_end(&mut kept);
+        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        kept
+    });
+    let mut out = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or("stdout 파이프 실패")?
+        .take(limit + 1)
+        .read_to_end(&mut out);
+    if out.len() as u64 > limit {
+        // Over: stop here. The stderr thread is left to end when the pipe closes
+        // (a filter grandchild may hold it a moment longer — never wait on it).
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(Capped::Over { read: out.len() as u64 });
+    }
+    let status = child.wait().map_err(|e| format!("git 대기 실패: {e}"))?;
+    let err = err_reader.join().unwrap_or_default();
+    read.map_err(|e| format!("출력을 읽지 못했습니다: {e}"))?;
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err).trim().to_string();
+        return Err(if err.is_empty() { "git 명령이 실패했습니다".to_string() } else { err });
+    }
+    Ok(Capped::Within(out))
+}
+
 /// Bytes → side: binary on a NUL in the sniff window or invalid UTF-8 (a lossy
 /// conversion would silently alter the text), else the exact text.
 fn classify(bytes: Vec<u8>) -> FileSide {
@@ -485,15 +547,13 @@ fn read_blob(
         // Symlinks are checked out as links, unfiltered — keep their raw blob.
         [mode, "blob", oid, _] if worktree_form && *mode != "120000" => {
             let path_arg = format!("--path={path}");
-            let bytes = run_git_bytes(root, &["cat-file", "--filters", &path_arg, oid])
-                .map_err(|e| format!("작업트리 형태로 변환하지 못했습니다: {path} ({e})"))?;
-            if bytes.len() as u64 > limit {
-                return Ok(FileSide::TooLarge {
-                    size: bytes.len() as u64,
-                    limit,
-                });
+            match run_git_capped(root, &["cat-file", "--filters", &path_arg, oid], limit)
+                .map_err(|e| format!("작업트리 형태로 변환하지 못했습니다: {path} ({e})"))?
+            {
+                Capped::Within(bytes) => Ok(classify(bytes)),
+                // Reading stopped at limit + 1: the true size is unknown, at least this.
+                Capped::Over { read } => Ok(FileSide::TooLarge { size: read, limit }),
             }
-            Ok(classify(bytes))
         }
         [_, "blob", oid, size] => {
             let size: u64 = size.parse().map_err(|_| format!("크기를 읽지 못했습니다: {path}"))?;
@@ -1173,6 +1233,45 @@ mod tests {
         let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
         let r = compare_file(cwd, &list.left, &list.right, "a.txt", None);
         assert!(r.as_ref().is_err_and(|e| e.contains("a.txt")), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A smudge filter that blows a 2-byte blob up to ~3MB.
+    fn inflating_repo(tag: &str) -> PathBuf {
+        let d = init_repo(tag);
+        let cwd = d.to_str().unwrap();
+        write(&d, ".gitattributes", b"a.txt filter=big\n");
+        run_git(cwd, &["config", "filter.big.clean", "cat"]).unwrap();
+        run_git(cwd, &["config", "filter.big.smudge", "cat >/dev/null; yes a | head -c 3000000"]).unwrap();
+        run_git(cwd, &["config", "filter.big.required", "true"]).unwrap();
+        write(&d, "a.txt", b"a\n");
+        commit_all(cwd, "init");
+        d
+    }
+
+    #[test]
+    fn worktree_form_stops_reading_the_conversion_at_the_limit() {
+        let d = inflating_repo("inflate");
+        let cwd = d.to_str().unwrap();
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        let p = compare_file_limited(cwd, &list.left, &list.right, "a.txt", None, 1000).unwrap();
+        // Only limit + 1 bytes were read, so that is all the size can say.
+        assert_eq!(p.left, FileSide::TooLarge { size: 1001, limit: 1000 });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_capped_reader_reads_no_more_than_limit_plus_one_bytes() {
+        let d = inflating_repo("capped");
+        let cwd = d.to_str().unwrap();
+        let oid = run_git(cwd, &["rev-parse", "HEAD:a.txt"]).unwrap();
+        let args = ["cat-file", "--filters", "--path=a.txt", oid.as_str()];
+        assert_eq!(run_git_capped(cwd, &args, 1000).unwrap(), Capped::Over { read: 1001 });
+        // At or under the limit the whole output comes back.
+        let small = ["cat-file", "blob", oid.as_str()];
+        assert_eq!(run_git_capped(cwd, &small, 2).unwrap(), Capped::Within(b"a\n".to_vec()));
+        // A failing command within the limit is an error, not empty output.
+        assert!(run_git_capped(cwd, &["cat-file", "blob", "0000000000000000000000000000000000000001"], 10).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }
