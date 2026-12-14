@@ -376,6 +376,9 @@ function secondaryIsVisible(s: {
   );
 }
 
+/** Diff view layout: one column with deletions above insertions, or two sides. */
+export type DiffLayout = "unified" | "split";
+
 /** A request to open a diff in the main area (file change or a commit). */
 export interface DiffSpec {
   title: string;
@@ -383,6 +386,8 @@ export interface DiffSpec {
   /** File diff: the path (+ `staged`). */
   path?: string;
   staged?: boolean;
+  /** File diff of a path in a merge conflict (compared HEAD ↔ working tree). */
+  conflict?: boolean;
   /** Commit diff: the commit hash. */
   hash?: string;
 }
@@ -625,6 +630,10 @@ interface AppState {
    * output after a restart. Default OFF — output can contain secrets (review
    * F11). Persisted to localStorage. */
   persistScrollback: boolean;
+  /** Diff view layout — one column (`unified`, the default) or two side by side
+   * (`split`). One app-wide choice, persisted to localStorage. */
+  diffLayout: DiffLayout;
+  setDiffLayout: (layout: DiffLayout) => void;
 
   /** Load persisted state from the backend on startup. */
   init: () => Promise<void>;
@@ -950,6 +959,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     return savePersisted(get);
   },
   persistScrollback: localStorage.getItem("persistScrollback") === "1",
+  diffLayout: localStorage.getItem("diffLayout") === "split" ? "split" : "unified",
+  setDiffLayout: (layout) => {
+    localStorage.setItem("diffLayout", layout);
+    set({ diffLayout: layout });
+  },
 
   setPersistScrollback: (on) => {
     localStorage.setItem("persistScrollback", on ? "1" : "0");
