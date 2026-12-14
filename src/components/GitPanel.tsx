@@ -729,6 +729,7 @@ export function GitPanel() {
                         cwd: cwd as string,
                         path: c.path,
                         staged: false,
+                        conflict: true,
                       }, surfaceId)
                     }
                   >

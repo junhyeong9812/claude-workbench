@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errText } from "../utils/error";
 import type { IDockviewPanelProps } from "dockview-react";
 import { invoke } from "@tauri-apps/api/core";
+import { DiffView } from "./diff/DiffView";
+import { compareFile, compareFiles, useComparePair } from "./diff/compare";
 
 /** Fixed line metrics for diff virtualization (must match .diff-line CSS). */
 const LINE_H = 18;
@@ -14,6 +16,8 @@ export interface DiffParams {
   /** File diff: path (+ staged). */
   path?: string;
   staged?: boolean;
+  /** File diff of a path in a merge conflict (no single staged content). */
+  conflict?: boolean;
   /** Commit diff: hash. */
   hash?: string;
 }
@@ -42,10 +46,55 @@ function lineClass(l: string): string {
 }
 
 /**
- * Diff viewer panel: renders a unified diff (a changed file, staged or not, or a
- * whole commit via `git show`) with red/green coloring. Opened from the Git panel.
+ * Diff viewer panel, opened from the Git panel. A changed file opens in the
+ * line diff view ({@link FileDiffPanel}); a whole commit (`hash`) still renders
+ * `git show` as colored unified text ({@link CommitDiffPanel}).
  */
 export function DiffPanel(props: IDockviewPanelProps<DiffParams>) {
+  const { cwd, path, hash } = props.params;
+  if (hash == null && cwd != null && path != null)
+    return <FileDiffPanel {...props.params} cwd={cwd} path={path} />;
+  return <CommitDiffPanel {...props} />;
+}
+
+/** The uncommitted-work scope — its pinned left side is HEAD (or nothing yet). */
+const WORKTREE_SCOPE = { kind: "worktree" } as const;
+
+/**
+ * One changed file of the Git panel, keeping its staged / unstaged split:
+ * staged = HEAD ↔ index, unstaged = index ↔ working tree. A conflicted path has
+ * no single staged content, so it compares HEAD ↔ working tree (the file with
+ * its conflict markers). HEAD is pinned through `git_compare_files` (worktree
+ * scope), which answers "no commit yet" as an absent left side.
+ */
+function FileDiffPanel(p: DiffParams & { cwd: string; path: string }) {
+  const { cwd, path, staged, conflict } = p;
+  const load = useCallback(async () => {
+    if (!staged && !conflict) return compareFile(cwd, { kind: "index" }, { kind: "worktree" }, path);
+    const head = (await compareFiles(cwd, WORKTREE_SCOPE)).left;
+    return compareFile(cwd, head, conflict ? { kind: "worktree" } : { kind: "index" }, path);
+  }, [cwd, path, staged, conflict]);
+  const { pair, error, reload } = useComparePair(load);
+  const sides = conflict ? "충돌 · HEAD ↔ 작업트리" : staged ? "staged · HEAD ↔ 인덱스" : "인덱스 ↔ 작업트리";
+  return (
+    <div className="diff-panel">
+      <DiffView
+        path={path}
+        pair={pair}
+        error={error}
+        onRefresh={reload}
+        title={
+          <>
+            {p.title ?? path} <span className="diff-view-sides">{sides}</span>
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+/** A whole commit (`git show`) as colored unified text. */
+function CommitDiffPanel(props: IDockviewPanelProps<DiffParams>) {
   const { cwd, path, staged, hash } = props.params;
   const [text, setText] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
