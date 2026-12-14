@@ -1,6 +1,9 @@
-use serde::Serialize;
+use std::io::Read;
+use std::path::Path;
 
-use super::{resolve_commit, run_git};
+use serde::{Deserialize, Serialize};
+
+use super::{resolve_commit, run_git, run_git_bytes};
 
 /// One commit for the history graph.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -116,26 +119,38 @@ pub struct CommitFile {
     pub status: String,
 }
 
-/// Parse `git show --name-status -z --format=` output. With `-z`, every field is
-/// NUL-terminated (no tabs/newlines), so paths with odd characters parse correctly:
-/// a normal entry is `STATUS\0path\0`; a rename/copy is `R<score>\0old\0new\0`
-/// (use the new path).
+/// Parse `git show --name-status -z --format=` output into the history viewer's
+/// list (new path only) — see [`parse_compare_status`] for the format.
 fn parse_name_status(out: &str) -> Vec<CommitFile> {
+    parse_compare_status(out)
+        .into_iter()
+        .map(|f| CommitFile {
+            path: f.path,
+            status: f.status,
+        })
+        .collect()
+}
+
+/// Parse `--name-status -z` output (`git show`/`diff`/`diff-tree`). With `-z`,
+/// every field is NUL-terminated (no tabs/newlines), so paths with odd characters
+/// parse correctly: a normal entry is `STATUS\0path\0`; a rename/copy is
+/// `R<score>\0old\0new\0` (path = new, old_path = old).
+fn parse_compare_status(out: &str) -> Vec<CompareFile> {
     let mut res = Vec::new();
     let mut it = out.split('\0').filter(|s| !s.is_empty());
     while let Some(code) = it.next() {
         let status = code.chars().next().map(|c| c.to_string()).unwrap_or_default();
         // Rename/copy carry two path fields (old, new); other statuses carry one.
-        let path = if code.starts_with('R') || code.starts_with('C') {
-            it.next(); // old path — skip
-            it.next()
+        let (old_path, path) = if code.starts_with('R') || code.starts_with('C') {
+            (it.next(), it.next())
         } else {
-            it.next()
+            (None, it.next())
         };
         if let Some(p) = path {
             if !p.is_empty() {
-                res.push(CommitFile {
+                res.push(CompareFile {
                     path: p.to_string(),
+                    old_path: old_path.map(str::to_string),
                     status,
                 });
             }
@@ -177,6 +192,363 @@ pub fn commit_file_content(cwd: &str, hash: &str, path: &str) -> Result<String, 
     run_git(cwd, &["show", "--no-color", &spec])
 }
 
+// ---- side-by-side compare (review diff viewer) ----
+//
+// Two calls: `compare_files` lists what changed in a scope and pins both sides to
+// concrete revisions; `compare_file` loads one file's two sides at those pinned
+// revisions (the UI fetches only the file it shows). Every git call here is a
+// read (`rev-parse`/`symbolic-ref -q`/`merge-base`/`rev-list`/`diff`/`diff-tree`/
+// `ls-files`/`ls-tree`/`cat-file`) — nothing touches the work tree, index or refs.
+
+/// Largest side loaded for a comparison — the file viewer's ceiling
+/// (`acp_read_file` VIEW_MAX, 5MB). A bigger side is not loaded at all and comes
+/// back as [`FileSide::TooLarge`] — never as empty or cut text.
+pub const COMPARE_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Leading bytes scanned for a NUL to call content binary — git's own heuristic
+/// (`buffer_is_binary` looks at the first 8000 bytes).
+const BINARY_SNIFF: usize = 8000;
+
+/// What to compare (input of [`compare_files`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompareTarget {
+    /// Uncommitted work: HEAD vs the working tree (staged + unstaged + untracked).
+    Worktree,
+    /// One commit vs its first parent (nothing, for a root commit).
+    Commit { hash: String },
+    /// The current branch: merge-base(base branch, HEAD) vs HEAD.
+    Branch,
+}
+
+/// One side of a comparison, pinned. [`compare_files`] returns these and
+/// [`compare_file`] takes them back unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompareRev {
+    /// Nothing on this side (before a root commit / an unborn HEAD).
+    Absent,
+    /// The tree of this commit (full hash).
+    Commit { hash: String },
+    /// The files on disk.
+    Worktree,
+}
+
+/// The ref a branch comparison was measured against, as actually used.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BaseRef {
+    /// `origin/main` (from `origin/HEAD`) or `main`.
+    pub name: String,
+    /// That ref's tip (full hash) — the merge-base itself is `CompareList.left`.
+    pub hash: String,
+}
+
+/// One changed file in a comparison.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CompareFile {
+    /// Path on the right side, relative to the repository root.
+    pub path: String,
+    /// Path on the left side when it differs (rename/copy), else `None`.
+    pub old_path: Option<String>,
+    /// git's status letter: `A` added · `D` deleted · `M` modified · `R` renamed ·
+    /// `C` copied · `T` type changed · `U` unmerged (same letters as `CommitFile`).
+    pub status: String,
+}
+
+/// The changed files of a scope plus the two pinned sides to read them from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CompareList {
+    pub left: CompareRev,
+    pub right: CompareRev,
+    /// Branch scope only: the base ref the merge-base was taken with.
+    pub base_ref: Option<BaseRef>,
+    /// Sorted by `path`.
+    pub files: Vec<CompareFile>,
+}
+
+/// One side of one file. `Absent` (no file) and `Text { text: "" }` (empty file)
+/// are different answers; binary and over-limit sides carry no text and say so.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileSide {
+    /// The file does not exist on this side.
+    Absent,
+    /// UTF-8 text, byte-exact (trailing newline kept).
+    Text { text: String },
+    /// A NUL in the first 8000 bytes, or not valid UTF-8. Not loaded as text.
+    Binary { size: u64 },
+    /// Bigger than `limit` bytes — not loaded at all (not truncated).
+    TooLarge { size: u64, limit: u64 },
+}
+
+/// The two sides of one file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ComparePair {
+    pub left: FileSide,
+    pub right: FileSide,
+}
+
+/// The repository root containing `cwd` — every compare path is relative to it,
+/// and every compare git call runs there.
+fn repo_root(cwd: &str) -> Result<String, String> {
+    run_git(cwd, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| "git 저장소가 아닙니다".to_string())
+}
+
+/// HEAD's commit hash, or `None` when HEAD is unborn (no commits yet).
+fn head_commit(root: &str) -> Option<String> {
+    run_git(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).ok()
+}
+
+/// The branch comparison's base: `origin/HEAD`'s target, else local `main`, else
+/// an error (an empty list would pass for "no changes").
+fn branch_base(root: &str) -> Result<BaseRef, String> {
+    if let Ok(full) = run_git(root, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]) {
+        let tip = run_git(root, &["rev-parse", "--verify", "-q", &format!("{full}^{{commit}}")]);
+        if let Ok(hash) = tip {
+            let name = full.strip_prefix("refs/remotes/").unwrap_or(&full).to_string();
+            return Ok(BaseRef { name, hash });
+        }
+    }
+    if let Ok(hash) = run_git(root, &["rev-parse", "--verify", "-q", "refs/heads/main^{commit}"]) {
+        return Ok(BaseRef {
+            name: "main".to_string(),
+            hash,
+        });
+    }
+    Err("비교 기준 브랜치가 없습니다 — origin/HEAD 도 main 도 찾지 못했습니다".to_string())
+}
+
+/// Every path as `A` (status letter for files with nothing on the left).
+fn all_added(out: &str) -> Vec<CompareFile> {
+    out.split('\0')
+        .filter(|s| !s.is_empty())
+        .map(|p| CompareFile {
+            path: p.to_string(),
+            old_path: None,
+            status: "A".to_string(),
+        })
+        .collect()
+}
+
+/// `diff-tree` between two commits (or a root commit vs nothing when `left` is
+/// `None`), renames detected.
+fn tree_changes(root: &str, left: Option<&str>, right: &str) -> Result<Vec<CompareFile>, String> {
+    let base = ["diff-tree", "-r", "-z", "-M", "--name-status", "--no-commit-id"];
+    let out = match left {
+        Some(l) => run_git(root, &[&base[..], &[l, right]].concat())?,
+        None => run_git(root, &[&base[..], &["--root", right]].concat())?,
+    };
+    Ok(parse_compare_status(&out))
+}
+
+/// Changed files in `target`, with both sides pinned to concrete revisions (so a
+/// later [`compare_file`] reads the same snapshot even if HEAD moves). Paths are
+/// relative to the repository root, whatever subdirectory `cwd` is.
+pub fn compare_files(cwd: &str, target: &CompareTarget) -> Result<CompareList, String> {
+    let root = repo_root(cwd)?;
+    let root = root.as_str();
+    let mut list = match target {
+        CompareTarget::Worktree => {
+            let untracked = ["ls-files", "-z", "--others", "--exclude-standard"];
+            match head_commit(root) {
+                Some(head) => {
+                    // Porcelain `diff` (not `diff-index`): it refreshes stat info in
+                    // memory, so a touched-but-unchanged file is not listed as M.
+                    let tracked = run_git(
+                        root,
+                        &["diff", "-z", "-M", "--name-status", "--no-color", "--no-ext-diff", &head, "--"],
+                    )?;
+                    let mut files = parse_compare_status(&tracked);
+                    files.extend(all_added(&run_git(root, &untracked)?));
+                    CompareList {
+                        left: CompareRev::Commit { hash: head },
+                        right: CompareRev::Worktree,
+                        base_ref: None,
+                        files,
+                    }
+                }
+                // Unborn HEAD: everything indexed or untracked is new.
+                None => CompareList {
+                    left: CompareRev::Absent,
+                    right: CompareRev::Worktree,
+                    base_ref: None,
+                    files: all_added(&run_git(root, &[&untracked[..], &["--cached"]].concat())?),
+                },
+            }
+        }
+        CompareTarget::Commit { hash } => {
+            let c = resolve_commit(root, hash)?;
+            let parents = run_git(root, &["rev-list", "--parents", "-n", "1", &c])?;
+            let parent = parents.split_whitespace().nth(1).map(str::to_string);
+            CompareList {
+                files: tree_changes(root, parent.as_deref(), &c)?,
+                left: match parent {
+                    Some(hash) => CompareRev::Commit { hash },
+                    None => CompareRev::Absent,
+                },
+                right: CompareRev::Commit { hash: c },
+                base_ref: None,
+            }
+        }
+        CompareTarget::Branch => {
+            let base = branch_base(root)?;
+            let head = head_commit(root).ok_or_else(|| "HEAD 에 커밋이 없습니다".to_string())?;
+            let mb = run_git(root, &["merge-base", &base.hash, &head])
+                .map_err(|_| format!("{} 와 HEAD 의 공통 조상이 없습니다", base.name))?;
+            CompareList {
+                files: tree_changes(root, Some(&mb), &head)?,
+                left: CompareRev::Commit { hash: mb },
+                right: CompareRev::Commit { hash: head },
+                base_ref: Some(base),
+            }
+        }
+    };
+    list.files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(list)
+}
+
+/// A repo-relative path from the UI: non-empty, relative, no `..`.
+fn check_rel_path(p: &str) -> Result<(), String> {
+    let path = Path::new(p);
+    if p.is_empty()
+        || path.is_absolute()
+        || path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("잘못된 경로입니다: {p}"));
+    }
+    Ok(())
+}
+
+/// Bytes → side: binary on a NUL in the sniff window or invalid UTF-8 (a lossy
+/// conversion would silently alter the text), else the exact text.
+fn classify(bytes: Vec<u8>) -> FileSide {
+    let size = bytes.len() as u64;
+    if bytes.iter().take(BINARY_SNIFF).any(|&b| b == 0) {
+        return FileSide::Binary { size };
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => FileSide::Text { text },
+        Err(_) => FileSide::Binary { size },
+    }
+}
+
+/// `path` as stored in commit `hash`. `ls-tree -l` gives type and size first, so
+/// an over-limit blob is never read.
+fn read_blob(root: &str, hash: &str, path: &str, limit: u64) -> Result<FileSide, String> {
+    let c = resolve_commit(root, hash)?;
+    let out = run_git(root, &["ls-tree", "-l", "-z", &c, "--", path])?;
+    // `<mode> <type> <oid> <size>\t<path>\0` — pick the entry naming exactly `path`.
+    let entry = out
+        .split('\0')
+        .filter_map(|rec| rec.split_once('\t'))
+        .find(|(_, name)| *name == path);
+    let Some((meta, _)) = entry else {
+        return Ok(FileSide::Absent);
+    };
+    let f: Vec<&str> = meta.split_whitespace().collect();
+    match f.as_slice() {
+        [_, "blob", oid, size] => {
+            let size: u64 = size.parse().map_err(|_| format!("크기를 읽지 못했습니다: {path}"))?;
+            if size > limit {
+                return Ok(FileSide::TooLarge { size, limit });
+            }
+            Ok(classify(run_git_bytes(root, &["cat-file", "blob", oid])?))
+        }
+        [_, "commit", ..] => Err(format!("서브모듈은 내용 비교를 지원하지 않습니다: {path}")),
+        _ => Err(format!("파일이 아닙니다: {path}")),
+    }
+}
+
+/// `path` on disk under `root`. A symlink is read as its link text (what git
+/// stores for it) and never followed; a parent directory that resolves outside
+/// the repository is refused.
+fn read_disk(root: &str, path: &str, limit: u64) -> Result<FileSide, String> {
+    let full = Path::new(root).join(path);
+    let meta = match std::fs::symlink_metadata(&full) {
+        Ok(m) => m,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(FileSide::Absent)
+        }
+        Err(e) => return Err(format!("파일을 읽지 못했습니다: {path} ({e})")),
+    };
+    // `symlink_metadata` follows symlinks in the PARENT components — check where
+    // the parent really is before touching the leaf.
+    let parent = full.parent().and_then(Path::to_str).unwrap_or(root);
+    crate::pathguard::contained_existing(Path::new(root), parent)
+        .map_err(|_| format!("저장소 밖 경로는 읽지 않습니다: {path}"))?;
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(&full).map_err(|e| format!("링크를 읽지 못했습니다: {path} ({e})"))?;
+        return Ok(classify(target.into_os_string().into_encoded_bytes()));
+    }
+    if !meta.is_file() {
+        return Err(format!("파일이 아닙니다: {path}"));
+    }
+    if meta.len() > limit {
+        return Ok(FileSide::TooLarge {
+            size: meta.len(),
+            limit,
+        });
+    }
+    // Bounded read: the file may have grown since `metadata`.
+    let mut bytes = Vec::new();
+    std::fs::File::open(&full)
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("파일을 읽지 못했습니다: {path} ({e})"))?;
+    if bytes.len() as u64 > limit {
+        return Ok(FileSide::TooLarge {
+            size: bytes.len() as u64,
+            limit,
+        });
+    }
+    Ok(classify(bytes))
+}
+
+fn read_side(root: &str, rev: &CompareRev, path: &str, limit: u64) -> Result<FileSide, String> {
+    match rev {
+        CompareRev::Absent => Ok(FileSide::Absent),
+        CompareRev::Commit { hash } => read_blob(root, hash, path, limit),
+        CompareRev::Worktree => read_disk(root, path, limit),
+    }
+}
+
+/// One file's two sides: the left at `old_path` (renames) or `path`, the right at
+/// `path`, each read from the pinned revision [`compare_files`] returned. A file
+/// missing on a side is [`FileSide::Absent`], not an error.
+pub fn compare_file(
+    cwd: &str,
+    left: &CompareRev,
+    right: &CompareRev,
+    path: &str,
+    old_path: Option<&str>,
+) -> Result<ComparePair, String> {
+    compare_file_limited(cwd, left, right, path, old_path, COMPARE_MAX_BYTES)
+}
+
+fn compare_file_limited(
+    cwd: &str,
+    left: &CompareRev,
+    right: &CompareRev,
+    path: &str,
+    old_path: Option<&str>,
+    limit: u64,
+) -> Result<ComparePair, String> {
+    check_rel_path(path)?;
+    if let Some(o) = old_path {
+        check_rel_path(o)?;
+    }
+    let root = repo_root(cwd)?;
+    Ok(ComparePair {
+        left: read_side(&root, left, old_path.unwrap_or(path), limit)?,
+        right: read_side(&root, right, path, limit)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +574,435 @@ mod tests {
         assert_eq!((fs[1].status.as_str(), fs[1].path.as_str()), ("A", "b\tc.rs")); // tab in name
         assert_eq!((fs[2].status.as_str(), fs[2].path.as_str()), ("R", "new.rs")); // rename → new
         assert_eq!((fs[3].status.as_str(), fs[3].path.as_str()), ("D", "gone.rs"));
+    }
+
+    #[test]
+    fn compare_status_keeps_the_old_path_of_a_rename() {
+        let fs = parse_compare_status("R087\0old.rs\0new.rs\0M\0a.rs\0");
+        assert_eq!(fs[0].path, "new.rs");
+        assert_eq!(fs[0].old_path.as_deref(), Some("old.rs"));
+        assert_eq!(fs[0].status, "R");
+        assert_eq!(fs[1].old_path, None);
+    }
+
+    // ---- compare: integration tests against throwaway repositories ----
+
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn init_repo(tag: &str) -> PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "mt_cmp_{tag}_{}_{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        let cwd = p.to_str().unwrap();
+        run_git(cwd, &["init", "-q", "-b", "main"]).unwrap();
+        run_git(cwd, &["config", "user.name", "T"]).unwrap();
+        run_git(cwd, &["config", "user.email", "t@example.com"]).unwrap();
+        run_git(cwd, &["config", "commit.gpgsign", "false"]).unwrap();
+        p
+    }
+
+    fn write(dir: &Path, rel: &str, bytes: &[u8]) {
+        let f = dir.join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, bytes).unwrap();
+    }
+
+    /// `git add -A` + commit; returns the new HEAD hash.
+    fn commit_all(cwd: &str, msg: &str) -> String {
+        run_git(cwd, &["add", "-A"]).unwrap();
+        run_git(cwd, &["commit", "-q", "-m", msg]).unwrap();
+        run_git(cwd, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    fn files_of(list: &CompareList) -> Vec<(String, String, Option<String>)> {
+        list.files
+            .iter()
+            .map(|f| (f.status.clone(), f.path.clone(), f.old_path.clone()))
+            .collect()
+    }
+
+    fn e(status: &str, path: &str, old: Option<&str>) -> (String, String, Option<String>) {
+        (status.to_string(), path.to_string(), old.map(str::to_string))
+    }
+
+    fn text(s: &str) -> FileSide {
+        FileSide::Text { text: s.to_string() }
+    }
+
+    #[test]
+    fn worktree_scope_lists_staged_unstaged_deleted_renamed_and_untracked_against_head() {
+        let d = init_repo("wt");
+        let cwd = d.to_str().unwrap();
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            write(&d, f, format!("{f}\n").as_bytes());
+        }
+        write(&d, "old.txt", b"same content long enough to be a rename\n");
+        let head = commit_all(cwd, "init");
+
+        write(&d, "a.txt", b"a changed\n"); // unstaged
+        write(&d, "b.txt", b"b changed\n");
+        run_git(cwd, &["add", "b.txt"]).unwrap(); // staged
+        std::fs::remove_file(d.join("c.txt")).unwrap();
+        run_git(cwd, &["mv", "old.txt", "new.txt"]).unwrap();
+        write(&d, "u.txt", b"untracked\n");
+
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        assert_eq!(list.left, CompareRev::Commit { hash: head });
+        assert_eq!(list.right, CompareRev::Worktree);
+        assert_eq!(list.base_ref, None);
+        assert_eq!(
+            files_of(&list),
+            vec![
+                e("M", "a.txt", None),
+                e("M", "b.txt", None),
+                e("D", "c.txt", None),
+                e("R", "new.txt", Some("old.txt")),
+                e("A", "u.txt", None),
+            ]
+        );
+
+        // Content follows the pinned sides: left from HEAD, right from disk.
+        let p = compare_file(cwd, &list.left, &list.right, "a.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: text("a.txt\n"), right: text("a changed\n") });
+        let p = compare_file(cwd, &list.left, &list.right, "c.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: text("c.txt\n"), right: FileSide::Absent });
+        let p = compare_file(cwd, &list.left, &list.right, "u.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: FileSide::Absent, right: text("untracked\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_renamed_file_reads_its_left_side_from_the_old_path() {
+        let d = init_repo("ren");
+        let cwd = d.to_str().unwrap();
+        write(&d, "old.txt", b"one\ntwo\nthree\nfour\n");
+        commit_all(cwd, "init");
+        run_git(cwd, &["mv", "old.txt", "new.txt"]).unwrap();
+        write(&d, "new.txt", b"one\ntwo\nthree\nFOUR\n");
+        let c = commit_all(cwd, "rename");
+
+        let list = compare_files(cwd, &CompareTarget::Commit { hash: c }).unwrap();
+        assert_eq!(files_of(&list), vec![e("R", "new.txt", Some("old.txt"))]);
+        let p = compare_file(cwd, &list.left, &list.right, "new.txt", Some("old.txt")).unwrap();
+        assert_eq!(p.left, text("one\ntwo\nthree\nfour\n"));
+        assert_eq!(p.right, text("one\ntwo\nthree\nFOUR\n"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn added_file_has_nothing_on_the_left_and_deleted_file_has_nothing_on_the_right() {
+        let d = init_repo("adddel");
+        let cwd = d.to_str().unwrap();
+        write(&d, "gone.txt", b"bye\n");
+        let parent = commit_all(cwd, "init");
+        std::fs::remove_file(d.join("gone.txt")).unwrap();
+        write(&d, "born.txt", b"hi\n");
+        let c = commit_all(cwd, "swap");
+
+        let list = compare_files(cwd, &CompareTarget::Commit { hash: c.clone() }).unwrap();
+        assert_eq!(list.left, CompareRev::Commit { hash: parent });
+        assert_eq!(list.right, CompareRev::Commit { hash: c });
+        assert_eq!(files_of(&list), vec![e("A", "born.txt", None), e("D", "gone.txt", None)]);
+        let born = compare_file(cwd, &list.left, &list.right, "born.txt", None).unwrap();
+        assert_eq!(born, ComparePair { left: FileSide::Absent, right: text("hi\n") });
+        let gone = compare_file(cwd, &list.left, &list.right, "gone.txt", None).unwrap();
+        assert_eq!(gone, ComparePair { left: text("bye\n"), right: FileSide::Absent });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_missing_side_is_absent_and_an_empty_file_is_empty_text() {
+        let d = init_repo("empty");
+        let cwd = d.to_str().unwrap();
+        write(&d, "x.txt", b"x\n");
+        commit_all(cwd, "init");
+        write(&d, "empty.txt", b"");
+        let c = commit_all(cwd, "add empty");
+
+        let list = compare_files(cwd, &CompareTarget::Commit { hash: c }).unwrap();
+        let p = compare_file(cwd, &list.left, &list.right, "empty.txt", None).unwrap();
+        assert_eq!(p.left, FileSide::Absent);
+        assert_eq!(p.right, text(""));
+        // Same on the disk side.
+        let w = compare_file(cwd, &CompareRev::Absent, &CompareRev::Worktree, "empty.txt", None).unwrap();
+        assert_eq!(w.right, text(""));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_root_commit_compares_against_nothing() {
+        let d = init_repo("root");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        write(&d, "dir/b.txt", b"b\n");
+        let c = commit_all(cwd, "root");
+
+        let list = compare_files(cwd, &CompareTarget::Commit { hash: c }).unwrap();
+        assert_eq!(list.left, CompareRev::Absent);
+        assert_eq!(files_of(&list), vec![e("A", "a.txt", None), e("A", "dir/b.txt", None)]);
+        let p = compare_file(cwd, &list.left, &list.right, "dir/b.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: FileSide::Absent, right: text("b\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unborn_repository_lists_every_indexed_and_untracked_file_as_added() {
+        let d = init_repo("unborn");
+        let cwd = d.to_str().unwrap();
+        write(&d, "staged.txt", b"s\n");
+        run_git(cwd, &["add", "staged.txt"]).unwrap();
+        write(&d, "loose.txt", b"l\n");
+
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        assert_eq!(list.left, CompareRev::Absent);
+        assert_eq!(files_of(&list), vec![e("A", "loose.txt", None), e("A", "staged.txt", None)]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn binary_content_is_reported_as_binary_not_as_text() {
+        let d = init_repo("bin");
+        let cwd = d.to_str().unwrap();
+        write(&d, "img.bin", b"\x89PNG\r\n\x1a\n\0\0\0data");
+        write(&d, "nul.dat", b"abc\0def"); // valid UTF-8, but a NUL
+        write(&d, "latin1.txt", b"caf\xe9\n"); // no NUL, but not UTF-8
+        let c = commit_all(cwd, "bin");
+        let list = compare_files(cwd, &CompareTarget::Commit { hash: c }).unwrap();
+
+        let p = compare_file(cwd, &list.left, &list.right, "img.bin", None).unwrap();
+        assert_eq!(p.right, FileSide::Binary { size: 15 });
+        let p = compare_file(cwd, &list.left, &list.right, "nul.dat", None).unwrap();
+        assert_eq!(p.right, FileSide::Binary { size: 7 });
+        let p = compare_file(cwd, &list.left, &list.right, "latin1.txt", None).unwrap();
+        assert_eq!(p.right, FileSide::Binary { size: 5 });
+        // Disk side uses the same rule.
+        let w = compare_file(cwd, &CompareRev::Absent, &CompareRev::Worktree, "img.bin", None).unwrap();
+        assert_eq!(w.right, FileSide::Binary { size: 15 });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn content_is_byte_exact_including_the_trailing_newline() {
+        let d = init_repo("exact");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"line\n\n\n");
+        write(&d, "b.txt", b"no newline");
+        let c = commit_all(cwd, "exact");
+        let rev = CompareRev::Commit { hash: c };
+        let p = compare_file(cwd, &rev, &CompareRev::Worktree, "a.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: text("line\n\n\n"), right: text("line\n\n\n") });
+        let p = compare_file(cwd, &rev, &CompareRev::Worktree, "b.txt", None).unwrap();
+        assert_eq!(p.left, text("no newline"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_side_over_the_size_limit_says_too_large_instead_of_carrying_text() {
+        let d = init_repo("big");
+        let cwd = d.to_str().unwrap();
+        write(&d, "at.txt", b"0123456789"); // exactly 10
+        write(&d, "over.txt", b"0123456789A"); // 11
+        let c = commit_all(cwd, "sizes");
+        let rev = CompareRev::Commit { hash: c };
+        for side in [&rev, &CompareRev::Worktree] {
+            let at = compare_file_limited(cwd, &CompareRev::Absent, side, "at.txt", None, 10).unwrap();
+            assert_eq!(at.right, text("0123456789"), "at the limit is loaded ({side:?})");
+            let over = compare_file_limited(cwd, &CompareRev::Absent, side, "over.txt", None, 10).unwrap();
+            assert_eq!(
+                over.right,
+                FileSide::TooLarge { size: 11, limit: 10 },
+                "one byte over is not loaded ({side:?})"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_public_compare_uses_the_viewer_size_limit() {
+        let d = init_repo("bigreal");
+        let cwd = d.to_str().unwrap();
+        let n = COMPARE_MAX_BYTES as usize + 1;
+        write(&d, "huge.txt", &vec![b'a'; n]);
+        let c = commit_all(cwd, "huge");
+        let list = compare_files(cwd, &CompareTarget::Commit { hash: c }).unwrap();
+        let tl = FileSide::TooLarge { size: n as u64, limit: COMPARE_MAX_BYTES };
+        // Compare without dumping 5MB of text into the failure message.
+        let short = |s: &FileSide| match s {
+            FileSide::Text { text } => format!("Text({} bytes)", text.len()),
+            o => format!("{o:?}"),
+        };
+        let p = compare_file(cwd, &list.left, &list.right, "huge.txt", None).unwrap();
+        assert!(p.right == tl, "commit side: {}", short(&p.right));
+        let w = compare_file(cwd, &CompareRev::Absent, &CompareRev::Worktree, "huge.txt", None).unwrap();
+        assert!(w.right == tl, "disk side: {}", short(&w.right));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// main: m1 ─ m2(main moves on)   feature: m1 ─ f1 ─ f2
+    fn branched_repo(tag: &str) -> (PathBuf, String, String) {
+        let d = init_repo(tag);
+        let cwd = d.to_str().unwrap();
+        write(&d, "shared.txt", b"base\n");
+        let m1 = commit_all(cwd, "m1");
+        run_git(cwd, &["checkout", "-q", "-b", "feature"]).unwrap();
+        write(&d, "feat.txt", b"f1\n");
+        commit_all(cwd, "f1");
+        write(&d, "shared.txt", b"base\nfeature\n");
+        let f2 = commit_all(cwd, "f2");
+        run_git(cwd, &["checkout", "-q", "main"]).unwrap();
+        write(&d, "main_only.txt", b"m2\n");
+        commit_all(cwd, "m2");
+        run_git(cwd, &["checkout", "-q", "feature"]).unwrap();
+        (d, m1, f2)
+    }
+
+    #[test]
+    fn branch_scope_without_origin_head_compares_against_the_merge_base_with_main() {
+        let (d, m1, f2) = branched_repo("brmain");
+        let cwd = d.to_str().unwrap();
+        let main_tip = run_git(cwd, &["rev-parse", "main"]).unwrap();
+        let list = compare_files(cwd, &CompareTarget::Branch).unwrap();
+        assert_eq!(list.base_ref, Some(BaseRef { name: "main".into(), hash: main_tip }));
+        assert_eq!(list.left, CompareRev::Commit { hash: m1 });
+        assert_eq!(list.right, CompareRev::Commit { hash: f2 });
+        // main's own later commit (main_only.txt) is not in the branch's changes.
+        assert_eq!(files_of(&list), vec![e("A", "feat.txt", None), e("M", "shared.txt", None)]);
+        let p = compare_file(cwd, &list.left, &list.right, "shared.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: text("base\n"), right: text("base\nfeature\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn branch_scope_prefers_the_branch_origin_head_points_at() {
+        let (d, m1, _) = branched_repo("brorigin");
+        let cwd = d.to_str().unwrap();
+        // origin/trunk = m1; local main has moved on — origin/HEAD must win.
+        run_git(cwd, &["update-ref", "refs/remotes/origin/trunk", &m1]).unwrap();
+        run_git(cwd, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]).unwrap();
+        let list = compare_files(cwd, &CompareTarget::Branch).unwrap();
+        assert_eq!(list.base_ref, Some(BaseRef { name: "origin/trunk".into(), hash: m1.clone() }));
+        assert_eq!(list.left, CompareRev::Commit { hash: m1 });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn branch_scope_without_origin_head_or_main_is_an_error_not_an_empty_list() {
+        let d = init_repo("brnone");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        commit_all(cwd, "init");
+        run_git(cwd, &["branch", "-m", "main", "trunk"]).unwrap();
+        let err = compare_files(cwd, &CompareTarget::Branch).unwrap_err();
+        assert!(err.contains("origin/HEAD") && err.contains("main"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn paths_are_relative_to_the_repository_root_from_any_subdirectory() {
+        let d = init_repo("subdir");
+        let cwd = d.to_str().unwrap();
+        write(&d, "top.txt", b"t\n");
+        write(&d, "sub/inner.txt", b"i\n");
+        commit_all(cwd, "init");
+        write(&d, "top.txt", b"t2\n");
+        let sub = d.join("sub");
+        let sub = sub.to_str().unwrap();
+        let list = compare_files(sub, &CompareTarget::Worktree).unwrap();
+        assert_eq!(files_of(&list), vec![e("M", "top.txt", None)]);
+        let p = compare_file(sub, &list.left, &list.right, "top.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: text("t\n"), right: text("t2\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_disk_side_never_reads_outside_the_repository() {
+        let d = init_repo("escape");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        commit_all(cwd, "init");
+        let outside = std::env::temp_dir().join(format!("mt_cmp_outside_{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), d.join("leaf")).unwrap();
+
+        // Through a symlinked directory: refused.
+        let err = compare_file(cwd, &CompareRev::Absent, &CompareRev::Worktree, "link/secret.txt", None)
+            .unwrap_err();
+        assert!(err.contains("저장소 밖"), "{err}");
+        // A symlink leaf is its link text (what git stores), not the target's content.
+        let p = compare_file(cwd, &CompareRev::Absent, &CompareRev::Worktree, "leaf", None).unwrap();
+        assert_eq!(p.right, text(outside.join("secret.txt").to_str().unwrap()));
+        // `..` and absolute paths are rejected before any read.
+        for bad in ["../x", "/etc/passwd", ""] {
+            assert!(compare_file(cwd, &CompareRev::Absent, &CompareRev::Worktree, bad, None).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_hash_that_looks_like_an_option_is_rejected() {
+        let d = init_repo("dash");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        commit_all(cwd, "init");
+        assert!(compare_files(cwd, &CompareTarget::Commit { hash: "--all".into() }).is_err());
+        let bad = CompareRev::Commit { hash: "-p".into() };
+        assert!(compare_file(cwd, &bad, &CompareRev::Worktree, "a.txt", None).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn comparing_changes_nothing_in_the_work_tree_index_or_refs() {
+        let (d, _, _) = branched_repo("ro");
+        let cwd = d.to_str().unwrap();
+        write(&d, "shared.txt", b"dirty\n");
+        write(&d, "new.txt", b"n\n");
+        let git_dir = d.join(".git");
+        let snapshot = || {
+            (
+                std::fs::read(git_dir.join("index")).unwrap(),
+                run_git(cwd, &["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap(),
+                run_git(cwd, &["status", "--porcelain=v1", "-z"]).unwrap(),
+                std::fs::read(git_dir.join("HEAD")).unwrap(),
+            )
+        };
+        let before = snapshot();
+        for t in [
+            CompareTarget::Worktree,
+            CompareTarget::Branch,
+            CompareTarget::Commit { hash: "HEAD".into() },
+        ] {
+            let list = compare_files(cwd, &t).unwrap();
+            for f in &list.files {
+                compare_file(cwd, &list.left, &list.right, &f.path, f.old_path.as_deref()).unwrap();
+            }
+        }
+        assert_eq!(snapshot(), before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_submodule_entry_is_an_explicit_error() {
+        let d = init_repo("submod");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        let c = commit_all(cwd, "init");
+        // A gitlink entry without a real submodule checkout — enough for ls-tree.
+        run_git(cwd, &["update-index", "--add", "--cacheinfo", &format!("160000,{c},sub")]).unwrap();
+        run_git(cwd, &["commit", "-q", "-m", "gitlink"]).unwrap();
+        let head = run_git(cwd, &["rev-parse", "HEAD"]).unwrap();
+        let err = compare_file(cwd, &CompareRev::Absent, &CompareRev::Commit { hash: head }, "sub", None)
+            .unwrap_err();
+        assert!(err.contains("서브모듈"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
