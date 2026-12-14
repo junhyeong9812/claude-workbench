@@ -372,7 +372,17 @@ pub fn compare_files(cwd: &str, target: &CompareTarget) -> Result<CompareList, S
                         &["diff", "-z", "-M", "--name-status", "--no-color", "--no-ext-diff", &head, "--"],
                     )?;
                     let mut files = parse_compare_status(&tracked);
-                    files.extend(all_added(&run_git(root, &untracked)?));
+                    let at: std::collections::HashMap<String, usize> =
+                        files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+                    for u in all_added(&run_git(root, &untracked)?) {
+                        match at.get(&u.path) {
+                            // In HEAD, dropped from the index (`git rm --cached`), still on
+                            // disk: `diff` says D and `ls-files` says untracked. The sides
+                            // are HEAD and the disk, so it is one modified entry.
+                            Some(&i) => files[i].status = "M".to_string(),
+                            None => files.push(u),
+                        }
+                    }
                     CompareList {
                         left: CompareRev::Commit { hash: head },
                         right: CompareRev::Worktree,
@@ -1057,6 +1067,23 @@ mod tests {
         // A stale entry (path that never existed) is the same error.
         let r = compare_file(cwd, &list.left, &list.right, "never.txt", None);
         assert!(r.is_err(), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_path_is_listed_once_even_when_untracked_but_still_in_head() {
+        let d = init_repo("once");
+        let cwd = d.to_str().unwrap();
+        write(&d, "f.txt", b"a\n");
+        write(&d, "g.txt", b"g\n");
+        commit_all(cwd, "init");
+        run_git(cwd, &["rm", "-q", "--cached", "f.txt", "g.txt"]).unwrap();
+        write(&d, "g.txt", b"g2\n");
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        // In HEAD and on disk = modified against HEAD (content may be identical).
+        assert_eq!(files_of(&list), vec![e("M", "f.txt", None), e("M", "g.txt", None)]);
+        let p = compare_file(cwd, &list.left, &list.right, "g.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: text("g\n"), right: text("g2\n") });
         let _ = std::fs::remove_dir_all(&d);
     }
 }
