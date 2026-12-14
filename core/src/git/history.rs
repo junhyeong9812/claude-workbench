@@ -232,6 +232,9 @@ pub enum CompareRev {
     Commit { hash: String },
     /// The files on disk.
     Worktree,
+    /// The staged content (stage 0 of the index). A path in a merge conflict has
+    /// no single staged content (stages 1/2/3) and is an error, not a guess.
+    Index,
 }
 
 /// The ref a branch comparison was measured against, as actually used.
@@ -544,26 +547,73 @@ fn read_blob(
     };
     let f: Vec<&str> = meta.split_whitespace().collect();
     match f.as_slice() {
-        // Symlinks are checked out as links, unfiltered — keep their raw blob.
-        [mode, "blob", oid, _] if worktree_form && *mode != "120000" => {
-            let path_arg = format!("--path={path}");
-            match run_git_capped(root, &["cat-file", "--filters", &path_arg, oid], limit)
-                .map_err(|e| format!("작업트리 형태로 변환하지 못했습니다: {path} ({e})"))?
-            {
-                Capped::Within(bytes) => Ok(classify(bytes)),
-                // Reading stopped at limit + 1: the true size is unknown, at least this.
-                Capped::Over { read } => Ok(FileSide::TooLarge { size: read, limit }),
-            }
-        }
-        [_, "blob", oid, size] => {
+        [mode, "blob", oid, size] => {
             let size: u64 = size.parse().map_err(|_| format!("크기를 읽지 못했습니다: {path}"))?;
-            if size > limit {
-                return Ok(FileSide::TooLarge { size, limit });
-            }
-            Ok(classify(run_git_bytes(root, &["cat-file", "blob", oid])?))
+            read_object(root, path, mode, oid, size, limit, worktree_form)
         }
         [_, "commit", ..] => Err(format!("서브모듈은 내용 비교를 지원하지 않습니다: {path}")),
         _ => Err(format!("파일이 아닙니다: {path}")),
+    }
+}
+
+/// Blob `oid` (stored at `path` with `mode`, `size` raw bytes) as one side — raw,
+/// or in working-tree form (see [`read_blob`]).
+fn read_object(
+    root: &str,
+    path: &str,
+    mode: &str,
+    oid: &str,
+    size: u64,
+    limit: u64,
+    worktree_form: bool,
+) -> Result<FileSide, String> {
+    // Symlinks are checked out as links, unfiltered — keep their raw blob.
+    if worktree_form && mode != "120000" {
+        let path_arg = format!("--path={path}");
+        return match run_git_capped(root, &["cat-file", "--filters", &path_arg, oid], limit)
+            .map_err(|e| format!("작업트리 형태로 변환하지 못했습니다: {path} ({e})"))?
+        {
+            Capped::Within(bytes) => Ok(classify(bytes)),
+            // Reading stopped at limit + 1: the true size is unknown, at least this.
+            Capped::Over { read } => Ok(FileSide::TooLarge { size: read, limit }),
+        };
+    }
+    if size > limit {
+        return Ok(FileSide::TooLarge { size, limit });
+    }
+    Ok(classify(run_git_bytes(root, &["cat-file", "blob", oid])?))
+}
+
+/// `path` as staged in the index. Read with `ls-files -s` (never `git add`/
+/// `update-index` — the index is not refreshed or written).
+fn read_index(root: &str, path: &str, limit: u64, worktree_form: bool) -> Result<FileSide, String> {
+    let out = run_git(root, &["ls-files", "-s", "-z", "--", path])?;
+    // `<mode> <oid> <stage>\t<path>\0` — a pathspec also matches files under a
+    // directory of that name, so keep only entries naming exactly `path`.
+    let entries: Vec<Vec<&str>> = out
+        .split('\0')
+        .filter_map(|rec| rec.split_once('\t'))
+        .filter(|(_, name)| *name == path)
+        .map(|(meta, _)| meta.split_whitespace().collect())
+        .collect();
+    let Some(first) = entries.first() else {
+        return Ok(FileSide::Absent);
+    };
+    // Unmerged: base/ours/theirs live in stages 1/2/3 and none of them is "the
+    // staged content" — picking one would show a diff the index does not hold.
+    if entries.len() > 1 || first.get(2) != Some(&"0") {
+        return Err(format!(
+            "병합 충돌 중인 파일이라 인덱스에 하나로 정해진 내용이 없습니다: {path}"
+        ));
+    }
+    match first.as_slice() {
+        ["160000", ..] => Err(format!("서브모듈은 내용 비교를 지원하지 않습니다: {path}")),
+        [mode, oid, _] => {
+            let size = run_git(root, &["cat-file", "-s", oid])?;
+            let size: u64 = size.parse().map_err(|_| format!("크기를 읽지 못했습니다: {path}"))?;
+            read_object(root, path, mode, oid, size, limit, worktree_form)
+        }
+        _ => Err(format!("인덱스 항목을 읽지 못했습니다: {path}")),
     }
 }
 
@@ -627,6 +677,7 @@ fn read_side(
         CompareRev::Absent => Ok(FileSide::Absent),
         CompareRev::Commit { hash } => read_blob(root, hash, path, limit, worktree_form),
         CompareRev::Worktree => read_disk(root, path, limit),
+        CompareRev::Index => read_index(root, path, limit, worktree_form),
     }
 }
 
@@ -636,8 +687,9 @@ fn read_side(
 /// sides is an error (no listed change can look like that).
 ///
 /// In the worktree scope (`right` is the disk) both sides are in working-tree
-/// form: the left blob is converted as a checkout would write it (eol, smudge
-/// filters). Commit-to-commit sides are raw blobs (both already the same form).
+/// form: the left blob (a commit's or the index's) is converted as a checkout
+/// would write it (eol, smudge filters). Commit-to-commit and commit-to-index
+/// sides are raw blobs (both already the same form).
 pub fn compare_file(
     cwd: &str,
     left: &CompareRev,
@@ -1258,6 +1310,126 @@ mod tests {
         // Only limit + 1 bytes were read, so that is all the size can say.
         assert_eq!(p.left, FileSide::TooLarge { size: 1001, limit: 1000 });
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- the index as a side (Git panel staged / unstaged diffs) ----
+
+    #[test]
+    fn the_index_side_splits_staged_from_unstaged_changes() {
+        let d = init_repo("idx");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"one\n");
+        let head = commit_all(cwd, "init");
+        write(&d, "a.txt", b"two\n");
+        run_git(cwd, &["add", "a.txt"]).unwrap();
+        write(&d, "a.txt", b"three\n");
+        let head = CompareRev::Commit { hash: head };
+
+        let staged = compare_file(cwd, &head, &CompareRev::Index, "a.txt", None).unwrap();
+        assert_eq!(staged, ComparePair { left: text("one\n"), right: text("two\n") });
+        let unstaged = compare_file(cwd, &CompareRev::Index, &CompareRev::Worktree, "a.txt", None).unwrap();
+        assert_eq!(unstaged, ComparePair { left: text("two\n"), right: text("three\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_path_not_in_the_index_is_absent_on_the_index_side() {
+        let d = init_repo("idxabs");
+        let cwd = d.to_str().unwrap();
+        write(&d, "kept.txt", b"k\n");
+        write(&d, "removed.txt", b"r\n");
+        let head = CompareRev::Commit { hash: commit_all(cwd, "init") };
+        run_git(cwd, &["rm", "-q", "removed.txt"]).unwrap(); // staged deletion
+        write(&d, "loose.txt", b"l\n"); // untracked
+        write(&d, "dir/inner.txt", b"i\n");
+        run_git(cwd, &["add", "dir/inner.txt"]).unwrap();
+
+        let gone = compare_file(cwd, &head, &CompareRev::Index, "removed.txt", None).unwrap();
+        assert_eq!(gone, ComparePair { left: text("r\n"), right: FileSide::Absent });
+        let new = compare_file(cwd, &CompareRev::Index, &CompareRev::Worktree, "loose.txt", None).unwrap();
+        assert_eq!(new, ComparePair { left: FileSide::Absent, right: text("l\n") });
+        // A directory name matches files under it as a pathspec — not a file itself.
+        let r = compare_file(cwd, &CompareRev::Absent, &CompareRev::Index, "dir", None);
+        assert!(r.is_err(), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unborn_head_stages_against_nothing() {
+        let d = init_repo("idxunborn");
+        let cwd = d.to_str().unwrap();
+        write(&d, "s.txt", b"s\n");
+        run_git(cwd, &["add", "s.txt"]).unwrap();
+        let list = compare_files(cwd, &CompareTarget::Worktree).unwrap();
+        assert_eq!(list.left, CompareRev::Absent);
+        let p = compare_file(cwd, &list.left, &CompareRev::Index, "s.txt", None).unwrap();
+        assert_eq!(p, ComparePair { left: FileSide::Absent, right: text("s\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_index_is_in_working_tree_form_only_against_the_disk() {
+        let d = init_repo("idxeol");
+        let cwd = d.to_str().unwrap();
+        write(&d, ".gitattributes", b"a.txt text eol=crlf\n");
+        write(&d, "a.txt", b"x\ny\n");
+        let head = CompareRev::Commit { hash: commit_all(cwd, "init") };
+        std::fs::remove_file(d.join("a.txt")).unwrap();
+        run_git(cwd, &["checkout", "--", "a.txt"]).unwrap();
+        write(&d, "a.txt", b"x\r\nz\r\n");
+
+        let unstaged = compare_file(cwd, &CompareRev::Index, &CompareRev::Worktree, "a.txt", None).unwrap();
+        assert_eq!(unstaged, ComparePair { left: text("x\r\ny\r\n"), right: text("x\r\nz\r\n") });
+        let staged = compare_file(cwd, &head, &CompareRev::Index, "a.txt", None).unwrap();
+        assert_eq!(staged, ComparePair { left: text("x\ny\n"), right: text("x\ny\n") });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_index_side_applies_the_size_limit_and_the_binary_rule() {
+        let d = init_repo("idxsize");
+        let cwd = d.to_str().unwrap();
+        write(&d, "over.txt", b"0123456789A");
+        write(&d, "b.bin", b"a\0b");
+        run_git(cwd, &["add", "over.txt", "b.bin"]).unwrap();
+        let p = compare_file_limited(cwd, &CompareRev::Absent, &CompareRev::Index, "over.txt", None, 10).unwrap();
+        assert_eq!(p.right, FileSide::TooLarge { size: 11, limit: 10 });
+        let p = compare_file(cwd, &CompareRev::Absent, &CompareRev::Index, "b.bin", None).unwrap();
+        assert_eq!(p.right, FileSide::Binary { size: 3 });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_conflicted_path_has_no_index_side_and_says_so() {
+        let (d, _, _) = branched_repo("idxconflict");
+        let cwd = d.to_str().unwrap();
+        // feature changed shared.txt; make main change it differently, then merge.
+        run_git(cwd, &["checkout", "-q", "main"]).unwrap();
+        write(&d, "shared.txt", b"base\nmain\n");
+        commit_all(cwd, "main edit");
+        assert!(run_git(cwd, &["merge", "-q", "feature"]).is_err(), "merge should conflict");
+        let index_before = std::fs::read(d.join(".git").join("index")).unwrap();
+
+        let r = compare_file(cwd, &CompareRev::Index, &CompareRev::Worktree, "shared.txt", None);
+        assert!(r.as_ref().is_err_and(|e| e.contains("충돌") && e.contains("shared.txt")), "{r:?}");
+        let head = CompareRev::Commit { hash: run_git(cwd, &["rev-parse", "HEAD"]).unwrap() };
+        assert!(compare_file(cwd, &head, &CompareRev::Index, "shared.txt", None).is_err());
+        // HEAD against the disk (conflict markers) still reads.
+        let p = compare_file(cwd, &head, &CompareRev::Worktree, "shared.txt", None).unwrap();
+        assert!(matches!(&p.right, FileSide::Text { text } if text.contains("<<<<<<<")), "{p:?}");
+        // Reading the index never wrote it.
+        assert_eq!(std::fs::read(d.join(".git").join("index")).unwrap(), index_before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_index_side_is_spelled_kind_index_on_the_wire() {
+        let rev: CompareRev = serde_json::from_str(r#"{"kind":"index"}"#).unwrap();
+        assert_eq!(rev, CompareRev::Index);
+        assert_eq!(serde_json::to_string(&CompareRev::Index).unwrap(), r#"{"kind":"index"}"#);
+        // Existing spellings are unchanged.
+        let w: CompareRev = serde_json::from_str(r#"{"kind":"worktree"}"#).unwrap();
+        assert_eq!(w, CompareRev::Worktree);
     }
 
     #[test]
