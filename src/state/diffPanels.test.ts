@@ -91,3 +91,55 @@ describe("a review tab meets the rules every dock panel kind shares", () => {
     expect(spec).toEqual({ id: "review:worktree:/r", component: "review", title: "변경 리뷰", params });
   });
 });
+
+describe("openDiffPanel — distinct changes are distinct tabs", () => {
+  it("two commits of one repo open two review tabs, each with its own scope", () => {
+    const { dock, raw } = fakeDock();
+    openDiffPanel(dock, { title: "커밋 a", cwd: "/r", scope: { kind: "commit", hash: "a".repeat(40) } });
+    openDiffPanel(dock, { title: "커밋 b", cwd: "/r", scope: { kind: "commit", hash: "b".repeat(40) } });
+    expect(raw.addPanel).toHaveBeenCalledTimes(2);
+    const added = raw.addPanel.mock.calls.map((c) => c[0] as unknown as { id: string; params: { scope: unknown } });
+    expect(added[0].id).not.toBe(added[1].id);
+    expect(added.map((a) => a.params.scope)).toEqual([
+      { kind: "commit", hash: "a".repeat(40) },
+      { kind: "commit", hash: "b".repeat(40) },
+    ]);
+  });
+
+  it("the same commit asked with another title still activates the open tab (title is not the address)", () => {
+    const { dock, raw, setActive } = fakeDock();
+    openDiffPanel(dock, { title: "커밋 aaaaaaaa", cwd: "/r", scope: { kind: "commit", hash: "a".repeat(40) } });
+    openDiffPanel(dock, { title: "다른 제목", cwd: "/r", scope: { kind: "commit", hash: "a".repeat(40) } });
+    expect(raw.addPanel).toHaveBeenCalledTimes(1);
+    expect(setActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("the same commit in two repos opens two tabs", () => {
+    const { dock, raw } = fakeDock();
+    openDiffPanel(dock, { title: "c", cwd: "/a", scope: { kind: "commit", hash: "c".repeat(40) } });
+    openDiffPanel(dock, { title: "c", cwd: "/b", scope: { kind: "commit", hash: "c".repeat(40) } });
+    expect(raw.addPanel).toHaveBeenCalledTimes(2);
+  });
+
+  it("a right split is anchored to the group active at the time of the request", () => {
+    const g2 = { id: "g2" };
+    const { dock, raw } = fakeDock({ activeGroup: g2 });
+    openDiffPanel(dock, { title: "변경 리뷰", cwd: "/r", scope: { kind: "worktree" } });
+    expect((raw.addPanel.mock.calls[0][0] as unknown as { position: unknown }).position).toEqual({
+      referenceGroup: g2,
+      direction: "right",
+    });
+  });
+});
+
+describe("a review tab moves between windows with its params untouched", () => {
+  it("a branch and a commit review keep their exact scope (no fields added or dropped)", () => {
+    for (const scope of [{ kind: "branch" }, { kind: "commit", hash: "d".repeat(40) }]) {
+      const params = { kind: "review", cwd: "/r", scope };
+      const panel = { id: "x", title: "t", params } as unknown as IDockviewPanel;
+      const { spec } = panelSpecOf(panel);
+      expect(spec.component).toBe("review");
+      expect(spec.params).toEqual({ kind: "review", cwd: "/r", scope });
+    }
+  });
+});

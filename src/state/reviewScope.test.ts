@@ -42,3 +42,36 @@ describe("reviewPanelId — one review tab per change", () => {
     expect(new Set(ids).size).toBe(4);
   });
 });
+
+describe("changeId — a ':' in the repository path does not make two changes share an id", () => {
+  // Real commit hashes are 40 hex digits (no ':'), so the hash is always the last
+  // ':'-separated part and the root is everything between the kind and it.
+  const H1 = "1".repeat(40);
+  const H2 = "2".repeat(40);
+  const roots = ["/r", "/r:a", "/r:a:b", `/r:${H1}`, "/r:@{base}..HEAD", "worktree:/r", "/r/"];
+  const scopes: ReviewScope[] = [
+    { kind: "worktree" },
+    { kind: "commit", hash: H1 },
+    { kind: "commit", hash: H2 },
+    { kind: "branch" },
+  ];
+
+  it("every (root, scope) pair gets its own id", () => {
+    const seen = new Map<string, string>();
+    for (const r of roots) {
+      for (const s of scopes) {
+        const id = changeId(r, s);
+        const who = `${r} ${JSON.stringify(s)}`;
+        expect(seen.get(id), `${who} collides with ${seen.get(id)}`).toBeUndefined();
+        seen.set(id, who);
+      }
+    }
+    expect(seen.size).toBe(roots.length * scopes.length);
+  });
+
+  it("the same address asked again — even rebuilt — is the same id", () => {
+    for (const r of roots) {
+      for (const s of scopes) expect(changeId(r, JSON.parse(JSON.stringify(s)))).toBe(changeId(r, s));
+    }
+  });
+});
