@@ -2384,61 +2384,6 @@ body {
   background: var(--bg);
   color: var(--fg, #cdd6f4);
 }
-.diff-head {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px;
-  font-size: 0.8em;
-  color: var(--fg-dim);
-  background: rgba(127, 127, 127, 0.08);
-  border-bottom: 1px solid var(--border, #333);
-}
-.diff-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.diff-empty {
-  padding: 12px;
-  color: var(--fg-dim);
-}
-.diff-body {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow: auto;
-  margin: 0;
-}
-/* Fixed metrics so virtualization math (LINE_H) is exact. */
-.diff-line {
-  height: 18px;
-  line-height: 18px;
-  padding: 0 10px;
-  white-space: pre;
-  font-family: "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK KR", monospace;
-  font-size: 12px;
-}
-.diff-add {
-  background: color-mix(in srgb, var(--st-ok-soft) 12%, transparent);
-  color: var(--st-ok-soft);
-}
-.diff-del {
-  background: color-mix(in srgb, var(--st-danger) 12%, transparent);
-  color: var(--st-danger);
-}
-.diff-hunk {
-  color: #94e2d5;
-}
-.diff-meta {
-  color: var(--fg-dim);
-  opacity: 0.7;
-}
-.diff-ctx {
-  color: var(--fg, #cdd6f4);
-  opacity: 0.85;
-}
 
 /* Line diff view (diff/DiffView.tsx) — toolbar + one CodeMirror (한 줄) or a
    two-editor MergeView (좌우). It scrolls inside: the editor's own scroller, or

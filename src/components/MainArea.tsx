@@ -414,7 +414,7 @@ export function MainArea({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorOpenRequest, apiReady, activeProject, layerMode]);
 
-  // Open a diff panel (changed file or commit) or a review tab when requested from
+  // Open a diff panel (one changed file) or a review tab (a whole scope) when requested from
   // the Git panel / commit sidebar — in this surface's dock, one tab per id.
   // (통합·개발 두 레이어가 동시 마운트되므로 앞 레이어인 통합 모드일 때만 소비한다 —
   // 개발 모드면 요청을 클리어하지 않고 남겨 두어 통합 복귀 시 소비된다: 유실≠소비.)

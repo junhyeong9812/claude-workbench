@@ -384,13 +384,11 @@ export type DiffLayout = "unified" | "split";
 export interface FileDiffSpec {
   title: string;
   cwd: string;
-  /** File diff: the path (+ `staged`). */
-  path?: string;
+  /** The changed file's path (+ `staged`). */
+  path: string;
   staged?: boolean;
   /** File diff of a path in a merge conflict (compared HEAD ↔ working tree). */
   conflict?: boolean;
-  /** Commit diff: the commit hash. */
-  hash?: string;
 }
 
 /** A request to open a review tab: every changed file of `scope`. */
@@ -407,7 +405,6 @@ export type DiffSpec = FileDiffSpec | ReviewDiffSpec;
  * path or hash). A review's id comes from its change id ({@link reviewPanelId}). */
 export function diffPanelId(spec: DiffSpec): string {
   if ("scope" in spec) return reviewPanelId(spec.cwd, spec.scope);
-  if (spec.hash) return `diff:${spec.cwd}:${spec.hash}`;
   // A conflicted file compares other sides than its unstaged diff — its own panel.
   if (spec.conflict) return `diff:${spec.cwd}:${spec.path}:conflict`;
   return `diff:${spec.cwd}:${spec.path}:${spec.staged ? 1 : 0}`;

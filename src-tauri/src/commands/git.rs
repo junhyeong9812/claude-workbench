@@ -202,11 +202,6 @@ pub fn git_worktree_remove(cwd: String, path: String) -> Result<String, AppError
     core_lib::git::worktree_remove(&cwd, &path).map_err(AppError::new)
 }
 
-#[tauri::command]
-pub fn git_diff(cwd: String, path: String, staged: bool) -> Result<String, AppError> {
-    core_lib::git::diff(&cwd, &path, staged).map_err(AppError::new)
-}
-
 /// Discover git roots under `cwd` (enclosing repo + nested repos) for the GitPanel
 /// root selector. Never fails — an unreadable/non-repo tree yields an empty list.
 #[tauri::command]
@@ -214,21 +209,10 @@ pub fn git_roots(cwd: String) -> Vec<core_lib::git::GitRoot> {
     core_lib::git::git_roots(&cwd)
 }
 
-#[tauri::command]
-pub fn git_show(cwd: String, hash: String) -> Result<String, AppError> {
-    core_lib::git::show(&cwd, &hash).map_err(AppError::new)
-}
-
 /// Files a commit changed (path + status) — the git history viewer's file list.
 #[tauri::command]
 pub fn git_commit_files(cwd: String, hash: String) -> Result<Vec<core_lib::git::CommitFile>, AppError> {
     core_lib::git::commit_files(&cwd, &hash).map_err(AppError::new)
-}
-
-/// Unified diff for one file in one commit — the history viewer's per-file view.
-#[tauri::command]
-pub fn git_commit_file_diff(cwd: String, hash: String, path: String) -> Result<String, AppError> {
-    core_lib::git::commit_file_diff(&cwd, &hash, &path).map_err(AppError::new)
 }
 
 /// A file's full content at a commit — the history viewer's "원본 보기" toggle.

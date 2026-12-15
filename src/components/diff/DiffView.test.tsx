@@ -296,11 +296,30 @@ describe("Git panel file diff — keeps staged / unstaged apart", () => {
     expect(calls("git_compare_file")).toHaveLength(2);
   });
 
-  it("a whole commit (hash) still renders git show", async () => {
-    answer({ git_show: "commit abc\n+added\n" });
-    await render(<DiffPanel {...panel({ cwd: "/r", hash: "abc", title: "diff abc" })} />);
-    expect(calls("git_show")).toEqual([{ cwd: "/r", hash: "abc" }]);
-    expect(host.querySelector(".diff-add")?.textContent).toBe("+added");
+  it("an old saved layout's commit-diff tab (hash) reopens as that commit's review", async () => {
+    answer({
+      git_compare_files: { left: ABSENT, right: HEAD, base_ref: null, files: [{ path: "a.ts", old_path: null, status: "A" }] },
+      git_commit_message: "첫 커밋",
+      git_compare_file: { left: ABSENT, right: text("a\n") },
+    });
+    await render(<DiffPanel {...panel({ kind: "diff", cwd: "/r", hash: "abc", title: "diff abc" })} />);
+    expect(calls("git_compare_files")).toEqual([{ cwd: "/r", target: { kind: "commit", hash: "abc" } }]);
+    expect(host.querySelector(".diff-review-title")?.textContent).toBe("커밋 abc 첫 커밋");
+    expect(calls("git_compare_file")).toHaveLength(1);
+  });
+
+  it("an old commit-diff tab whose commit is gone says why, with retry", async () => {
+    answer({ git_compare_files: new Error("커밋을 찾을 수 없습니다: abc") });
+    await render(<DiffPanel {...panel({ kind: "diff", cwd: "/r", hash: "abc" })} />);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("커밋을 찾을 수 없습니다");
+    expect(button("다시 시도")).toBeTruthy();
+  });
+
+  it("a tab with neither a file nor a commit says it cannot reopen (no blank panel)", async () => {
+    answer({});
+    await render(<DiffPanel {...panel({ kind: "diff", title: "x" })} />);
+    expect(host.textContent).toContain("다시 열 정보가 없습니다");
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 
