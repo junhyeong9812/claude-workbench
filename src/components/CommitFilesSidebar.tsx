@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { errText } from "../utils/error";
-import { useAppStore } from "../state/store";
+import { diffPanelId, useAppStore, type ReviewDiffSpec } from "../state/store";
 import { commitReviewSeed } from "../state/seedPrompts";
 import { loadAgentOptions, spawnOptionFields } from "../state/agentOptions";
 
@@ -18,6 +18,13 @@ const STATUS_LABEL: Record<string, string> = {
   C: "복사",
   T: "타입변경",
 };
+
+/** The review-tab request for one commit (커밋 리뷰 and 🤖 리뷰 open the same tab). */
+const commitReview = (root: string, commit: string): ReviewDiffSpec => ({
+  title: `커밋 ${commit.slice(0, 8)}`,
+  cwd: root,
+  scope: { kind: "commit", hash: commit },
+});
 
 /**
  * Second sidebar: lists the changed files of the commit selected in the Git panel
@@ -106,18 +113,20 @@ export function CommitFilesSidebar() {
       commit,
       files.map((f) => `- ${f.path} (${STATUS_LABEL[f.status] ?? f.status})`),
     );
-    // Open the commit diff as a dockview panel (left) and the review-dedicated
-    // Claude session to its right — genuine side-by-side. The diff panel id
-    // mirrors MainArea's dedupe key (`diff:<cwd>:<hash>`). Close the history
+    // Open the commit's review tab (left) and the review-dedicated Claude
+    // session to its right — genuine side-by-side. The session is placed beside
+    // the panel whose id is `diffPanelId(review)` — the same function the dock
+    // uses to name that tab, so the two can never disagree. Close the history
     // overlay so the dockview panels are visible.
     // P5 경계: 전역 CommitFilesSidebar(git-history 오버레이는 앱-전역 단일 인프라)
-    // → 리뷰 diff/Claude가 primary dock에 열린다. 표면-지역화는 P6.
-    requestDiff({ title: `diff ${commit.slice(0, 8)}`, cwd: root, hash: commit });
+    // → 리뷰 탭/Claude가 primary dock에 열린다. 표면-지역화는 P6.
+    const review = commitReview(root, commit);
+    requestDiff(review);
     requestClaudeOpen({
       project: root,
       seed,
       title: `리뷰 ${commit.slice(0, 8)}`,
-      referencePanelId: `diff:${root}:${commit}`,
+      referencePanelId: diffPanelId(review),
       // 모델·강도는 마지막에 고른 설정을 상속한다 (옵션 UI는 주 표면 2곳에만).
       ...spawnOptionFields(loadAgentOptions("claude")),
     });
@@ -139,7 +148,7 @@ export function CommitFilesSidebar() {
           title="이 커밋의 바뀐 파일을 리뷰 탭에서 이어 보기"
           onClick={() => {
             // P5 경계: 이 사이드바는 앱-전역(표면 밖)이라 주 표면 dock 에 연다(🤖 리뷰와 같다).
-            requestDiff({ title: `커밋 ${short}`, cwd: root, scope: { kind: "commit", hash: commit } });
+            requestDiff(commitReview(root, commit));
             closeGitHistory();
           }}
         >

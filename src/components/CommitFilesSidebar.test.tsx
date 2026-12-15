@@ -1,0 +1,93 @@
+/**
+ * Commit-files sidebar → review tab (T03). 커밋 리뷰 opens the commit's review
+ * tab; 🤖 리뷰 opens the same tab and places the review session beside it — the
+ * session's `referencePanelId` must be the id the dock gives that tab, or the
+ * session lands somewhere else (spec §2 cross-cutting contract).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+import { CommitFilesSidebar } from "./CommitFilesSidebar";
+import { useAppStore } from "../state/store";
+import { openDiffPanel } from "../state/diffPanels";
+import { reviewPanelId } from "../state/reviewScope";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const C = "c".repeat(40);
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  invoke.mockReset();
+  invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "git_commit_files") return [{ path: "a.ts", status: "M" }];
+    throw new Error(`unexpected ${cmd}`);
+  });
+  useAppStore.setState({
+    gitHistory: { root: "/r", commit: C },
+    gitHistoryFile: null,
+    diffRequest: { primary: null, secondary: null },
+    claudeOpenRequest: { primary: null, secondary: null },
+  });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+async function mount() {
+  await act(async () => root.render(<CommitFilesSidebar />));
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+}
+const button = (label: string) =>
+  [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+
+describe("commit sidebar → review tab", () => {
+  it("커밋 리뷰 asks for this commit's review tab and closes the history view", async () => {
+    await mount();
+    await act(async () => button("커밋 리뷰").click());
+    const s = useAppStore.getState();
+    expect(s.diffRequest.primary).toEqual({
+      title: `커밋 ${C.slice(0, 8)}`,
+      cwd: "/r",
+      scope: { kind: "commit", hash: C },
+    });
+    expect(s.claudeOpenRequest.primary).toBeNull();
+    expect(s.gitHistory).toBeNull();
+  });
+
+  it("🤖 리뷰 opens the review tab and the session refers to exactly that tab's id", async () => {
+    await mount();
+    await act(async () => button("🤖 리뷰").click());
+    const s = useAppStore.getState();
+    const review = s.diffRequest.primary!;
+    expect(review).toMatchObject({ cwd: "/r", scope: { kind: "commit", hash: C } });
+    // What the dock actually names the tab, from the very request it consumes.
+    const added: string[] = [];
+    openDiffPanel(
+      {
+        activeGroup: undefined,
+        getPanel: () => undefined,
+        addPanel: (o: { id: string }) => {
+          added.push(o.id);
+          return {} as never;
+        },
+      } as unknown as Parameters<typeof openDiffPanel>[0],
+      review,
+    );
+    expect(added).toEqual([reviewPanelId("/r", { kind: "commit", hash: C })]);
+    expect(s.claudeOpenRequest.primary?.referencePanelId).toBe(added[0]);
+    expect(s.claudeOpenRequest.primary?.project).toBe("/r");
+  });
+});
