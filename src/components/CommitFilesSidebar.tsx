@@ -21,6 +21,8 @@ const STATUS_LABEL: Record<string, string> = {
   T: "타입변경",
 };
 
+const NO_ROOT = "저장소 루트를 모르는 채 연 히스토리입니다 — Git 패널에서 커밋을 다시 눌러 여세요";
+
 /** The review-tab request for one commit (커밋 리뷰 and 🤖 리뷰 open the same tab). */
 const commitReview = (root: string, commit: string): ReviewDiffSpec => ({
   title: `커밋 ${commit.slice(0, 8)}`,
@@ -50,6 +52,9 @@ export function CommitFilesSidebar() {
   // The surface whose Git panel opened this history — both review buttons open
   // there (a store value from before the field existed reads as primary).
   const surfaceId = gitHistory?.surfaceId ?? "primary";
+  // A review's id needs the repository root; a history opened before the Git
+  // panel knew it carries the folder instead — no review from it (N4).
+  const canReview = gitHistory?.rootIsRepo !== false;
 
   // Load the commit's changed files; auto-open the top one into the file view, and
   // take focus so ↑/↓ work immediately. Keyed on the `gitHistory` *object* (a fresh
@@ -113,7 +118,7 @@ export function CommitFilesSidebar() {
   // context. Claude reads the diff itself (`git show`) — we only point it at the
   // commit + the changed-file list, so the seed stays small.
   const startReview = () => {
-    if (!gitHistory || files.length === 0) return;
+    if (!gitHistory || files.length === 0 || !canReview) return;
     const seed = commitReviewSeed(
       commit,
       files.map((f) => `- ${f.path} (${STATUS_LABEL[f.status] ?? f.status})`),
@@ -154,7 +159,8 @@ export function CommitFilesSidebar() {
         <span className="commit-files-count">{files.length}개 파일</span>
         <button
           className="commit-review-btn"
-          title="이 커밋의 바뀐 파일을 리뷰 탭에서 이어 보기"
+          title={canReview ? "이 커밋의 바뀐 파일을 리뷰 탭에서 이어 보기" : NO_ROOT}
+          disabled={!canReview}
           onClick={() => {
             requestDiff(commitReview(root, commit), surfaceId);
             closeGitHistory();
@@ -164,8 +170,8 @@ export function CommitFilesSidebar() {
         </button>
         <button
           className="commit-review-btn"
-          title="이 커밋을 에이전트와 코드리뷰 (리뷰 전용 세션)"
-          disabled={files.length === 0}
+          title={canReview ? "이 커밋을 에이전트와 코드리뷰 (리뷰 전용 세션)" : NO_ROOT}
+          disabled={files.length === 0 || !canReview}
           onClick={startReview}
         >
           🤖 리뷰

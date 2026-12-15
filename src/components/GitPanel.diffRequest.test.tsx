@@ -17,6 +17,8 @@ import { useAppStore } from "../state/store";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/** What `git_roots` answers (the scan the panel finds the repository root from). */
+let ROOTS: unknown = [{ path: "/r", branch: "main" }];
 let host: HTMLDivElement;
 let root: Root;
 
@@ -47,11 +49,13 @@ const LOG_ROW = {
 };
 
 beforeEach(() => {
+  ROOTS = [{ path: "/r", branch: "main" }];
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string) => {
     switch (cmd) {
       case "git_roots":
-        return [{ path: "/r", branch: "main" }];
+        if (ROOTS instanceof Error) throw ROOTS.message;
+        return ROOTS;
       case "git_status":
         return STATUS;
       case "git_branches":
@@ -73,10 +77,10 @@ afterEach(() => {
   host.remove();
 });
 
-async function mount() {
+async function mount(project = "/r") {
   await act(async () =>
     root.render(
-      <SurfaceProvider surfaceId="secondary" project="/r">
+      <SurfaceProvider surfaceId="secondary" project={project}>
         <GitPanel />
       </SurfaceProvider>,
     ),
@@ -167,5 +171,46 @@ describe("N3 — the commit history remembers which surface opened it", () => {
     await mount();
     await act(async () => host.querySelector<HTMLElement>(".git-commit-row-g")!.click());
     expect(useAppStore.getState().gitHistory).toMatchObject({ commit: "a".repeat(40), surfaceId: "secondary" });
+  });
+});
+
+describe("N4 — review ids carry the repository root, not the project folder", () => {
+  const byLabel = (label: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.getAttribute("aria-label") === label || b.textContent?.trim() === label,
+    )!;
+
+  it("a project in a subfolder of a repo asks for reviews of the repo root", async () => {
+    await mount("/r/sub");
+    await act(async () => byLabel("변경 전체 리뷰").click());
+    expect(useAppStore.getState().diffRequest.secondary).toMatchObject({ cwd: "/r", scope: { kind: "worktree" } });
+    await act(async () => byLabel("기준 브랜치 대비 리뷰").click());
+    expect(useAppStore.getState().diffRequest.secondary).toMatchObject({ cwd: "/r", scope: { kind: "branch" } });
+    const row = host.querySelector<HTMLElement>(".git-commit-row-g")!;
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    await act(async () => byLabel("커밋 리뷰").click());
+    expect(useAppStore.getState().diffRequest.secondary).toMatchObject({ cwd: "/r", scope: { kind: "commit" } });
+    await act(async () => row.click());
+    expect(useAppStore.getState().gitHistory).toMatchObject({ root: "/r", rootIsRepo: true });
+  });
+
+  it("while the root is unknown (scan failed) the review buttons are disabled — no request under another id", async () => {
+    ROOTS = new Error("scan failed");
+    await mount("/r/sub");
+    useAppStore.setState({ diffRequest: { primary: null, secondary: null } });
+    expect(byLabel("변경 전체 리뷰").disabled).toBe(true);
+    expect(byLabel("기준 브랜치 대비 리뷰").disabled).toBe(true);
+    await act(async () => byLabel("변경 전체 리뷰").click());
+    expect(useAppStore.getState().diffRequest.secondary).toBeNull();
+    const row = host.querySelector<HTMLElement>(".git-commit-row-g")!;
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    expect(byLabel("커밋 리뷰").disabled).toBe(true);
+    // The history itself still opens (it reads by the folder), marked as not at the repo root.
+    await act(async () => row.click());
+    expect(useAppStore.getState().gitHistory).toMatchObject({ root: "/r/sub", rootIsRepo: false });
   });
 });

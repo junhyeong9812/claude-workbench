@@ -452,6 +452,10 @@ interface AppState {
     /** The surface whose Git panel opened it — the sidebar's review requests go
      * to that surface's dock (spec §2 "요청한 표면"). */
     surfaceId: SurfaceId;
+    /** `root` is the repository root (false: the panel did not know it yet and
+     * passed its folder — the sidebar then cannot start a review, whose id needs
+     * the root). */
+    rootIsRepo: boolean;
   } | null;
   /** A file opened from the commit-files sidebar, shown as a peek-style view over
    * the main area (file content at the commit + diff toggle), or null. Transient. */
@@ -737,7 +741,7 @@ interface AppState {
   setPeekFile: (path: string | null, line?: number) => void;
   /** Open the commit-files sidebar for a commit (closes any prior file view). */
   /** `surfaceId` = the requesting surface (default primary — an origin-less caller). */
-  openGitHistory: (root: string, commit: string, surfaceId?: SurfaceId) => void;
+  openGitHistory: (root: string, commit: string, surfaceId?: SurfaceId, rootIsRepo?: boolean) => void;
   /** Close the commit-files sidebar (and any open file view). */
   closeGitHistory: () => void;
   /** Open/close the peek-style file view for a file in the selected commit. */
@@ -1182,8 +1186,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setTreeCursor: (path) => set({ treeCursor: path }),
   setPeekFile: (path, line) => set({ peekFile: path, peekLine: line ?? null }),
-  openGitHistory: (root, commit, surfaceId = "primary") =>
-    set({ gitHistory: { root, commit, surfaceId }, gitHistoryFile: null }),
+  openGitHistory: (root, commit, surfaceId = "primary", rootIsRepo = true) =>
+    set({ gitHistory: { root, commit, surfaceId, rootIsRepo }, gitHistoryFile: null }),
   closeGitHistory: () => set({ gitHistory: null, gitHistoryFile: null }),
   openGitHistoryFile: (root, commit, path) =>
     set({ gitHistoryFile: { root, commit, path } }),

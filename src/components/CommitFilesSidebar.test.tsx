@@ -31,7 +31,7 @@ beforeEach(() => {
     throw new Error(`unexpected ${cmd}`);
   });
   useAppStore.setState({
-    gitHistory: { root: "/r", commit: C, surfaceId: "primary" },
+    gitHistory: { root: "/r", commit: C, surfaceId: "primary", rootIsRepo: true },
     gitHistoryFile: null,
     diffRequest: { primary: null, secondary: null },
     claudeOpenRequest: { primary: null, secondary: null },
@@ -111,7 +111,7 @@ describe("N1 — 🤖 리뷰 beside a restored old commit-diff tab", () => {
 
 describe("N3 — the sidebar sends its requests to the surface the history was opened from", () => {
   it("opened from the secondary surface: 커밋 리뷰 goes to the secondary slot", async () => {
-    useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary" } });
+    useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary", rootIsRepo: true } });
     await mount();
     await act(async () => button("커밋 리뷰").click());
     const s = useAppStore.getState();
@@ -126,7 +126,7 @@ describe("N3 — the sidebar sends its requests to the surface the history was o
     registerSurface("secondary", secondary);
     registerSurface("primary", primary);
     try {
-      useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary" } });
+      useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary", rootIsRepo: true } });
       await mount();
       await act(async () => button("🤖 리뷰").click());
       const s = useAppStore.getState();
@@ -142,8 +142,17 @@ describe("N3 — the sidebar sends its requests to the surface the history was o
 
   it("the store keeps the origin surface given to openGitHistory, primary when none is given", () => {
     useAppStore.getState().openGitHistory("/r", C, "secondary");
-    expect(useAppStore.getState().gitHistory).toEqual({ root: "/r", commit: C, surfaceId: "secondary" });
+    expect(useAppStore.getState().gitHistory).toEqual({ root: "/r", commit: C, surfaceId: "secondary", rootIsRepo: true });
     useAppStore.getState().openGitHistory("/r", C);
-    expect(useAppStore.getState().gitHistory).toEqual({ root: "/r", commit: C, surfaceId: "primary" });
+    expect(useAppStore.getState().gitHistory).toEqual({ root: "/r", commit: C, surfaceId: "primary", rootIsRepo: true });
+  });
+});
+
+describe("N4 — a history opened before the repository root was known cannot start a review", () => {
+  it("both review buttons are disabled, so no review opens under a folder id", async () => {
+    useAppStore.setState({ gitHistory: { root: "/r/sub", commit: C, surfaceId: "primary", rootIsRepo: false } });
+    await mount();
+    expect(button("커밋 리뷰").disabled).toBe(true);
+    expect(button("🤖 리뷰").disabled).toBe(true);
   });
 });
