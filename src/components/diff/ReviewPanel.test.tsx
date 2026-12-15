@@ -141,7 +141,8 @@ describe("each scope asks for its own list, and only the shown file's sides", ()
     });
     await mount({ kind: "branch" });
     expect(calls("git_compare_files")).toEqual([{ cwd: "/r", target: { kind: "branch" } }]);
-    expect(head()).toBe("브랜치 — origin/develop 대비");
+    // git_branches is not answered here → the header names HEAD by its short hash.
+    expect(head()).toBe(`브랜치 ${"h".repeat(8)} — origin/develop 대비 · ${"p".repeat(8)}..${"h".repeat(8)}`);
   });
 
   it("the list shows status letters, and a rename shows where it came from", async () => {

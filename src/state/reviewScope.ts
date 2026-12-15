@@ -58,3 +58,23 @@ export function changeId(root: string, scope: ReviewScope): string {
 export function reviewPanelId(root: string, scope: ReviewScope): string {
   return `${REVIEW_KIND}:${changeId(root, scope)}`;
 }
+
+/** What can make a review tab read its list again — events, never the answer. */
+export type RelistEvent =
+  /** An entry point asked for this (already open) tab again. */
+  | { type: "rerequest" }
+  /** dockview's panel visibility changed. */
+  | { type: "visibility"; isVisible: boolean };
+
+/**
+ * Should `event` read the list of `scope` again? Uncommitted work and the
+ * current branch are live (the branch tab follows whatever branch is checked
+ * out), so being asked for again or shown again re-reads them; being hidden
+ * does not. A commit is a fixed change and is never re-read. Pure — the answer
+ * (empty, failed, same) is deliberately not an input: a trigger that looks at
+ * the content is the auto-fetch loop (`autoFetch.ts`).
+ */
+export function relistOn(scope: ReviewScope, event: RelistEvent): boolean {
+  if (scope.kind === "commit") return false;
+  return event.type === "rerequest" || event.isVisible;
+}

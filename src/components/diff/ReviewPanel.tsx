@@ -4,13 +4,16 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { DiffView } from "./DiffView";
 import { compareFile, compareFiles, useComparePair, type CompareFile, type CompareList } from "./compare";
 import { shouldAutoFetch, useAutoFetch } from "../../state/autoFetch";
-import { changeId, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
+import { onRerequest } from "../../state/diffPanels";
+import { changeId, relistOn, type RelistEvent, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
 
 /** One answer for a scope: its changed files (both sides pinned) + a commit's subject. */
 interface ReviewList {
   list: CompareList;
   /** Commit scope only: the first line of the message. */
   subject: string | null;
+  /** Branch scope only: the checked-out branch ("" when HEAD is detached). */
+  branch: string | null;
 }
 
 /** The changed files of `scope` — the three scopes are the backend's `CompareTarget`. */
@@ -25,8 +28,21 @@ async function loadReview(cwd: string, scope: ReviewScope): Promise<ReviewList> 
           () => null,
         )
       : null;
-  return { list, subject };
+  // Like the subject, the branch name only labels the header (a failure or a
+  // detached HEAD shows HEAD's short hash instead).
+  const branch =
+    scope.kind === "branch"
+      ? await invoke<{ current: string }>("git_branches", { cwd }).then(
+          (b) => b.current,
+          () => null,
+        )
+      : null;
+  return { list, subject, branch };
 }
+
+/** A pinned side's short hash, or null when it is not a commit. */
+const shortRev = (r: CompareList["left"] | undefined): string | null =>
+  r?.kind === "commit" ? r.hash.slice(0, 8) : null;
 
 /** git's status letters in words (tooltips). */
 const STATUS_TITLE: Record<string, string> = {
@@ -47,9 +63,13 @@ function heading(scope: ReviewScope, got: ReviewList | null): string {
     case "commit":
       return `커밋 ${scope.hash.slice(0, 8)}${got?.subject ? ` ${got.subject}` : ""}`;
     case "branch": {
-      // The base actually used comes from the answer — never a guess.
+      // What it compares now, all from the answer — never a guess: the branch
+      // (or HEAD's short hash), the base actually used, merge-base..HEAD.
       const base = got?.list.base_ref?.name;
-      return base ? `브랜치 — ${base} 대비` : "브랜치 — 기준 브랜치 대비";
+      if (!got || !base) return "브랜치 — 기준 브랜치 대비";
+      const head = shortRev(got.list.right);
+      const mb = shortRev(got.list.left);
+      return `브랜치 ${got.branch || head} — ${base} 대비 · ${mb}..${head}`;
     }
   }
 }
@@ -74,7 +94,12 @@ function emptyText(scope: ReviewScope, got: ReviewList): string {
  */
 export function ReviewPanel(props: IDockviewPanelProps<ReviewParams>) {
   const { cwd, scope } = props.params;
-  return <ReviewView cwd={cwd} scope={scope} />;
+  return <ReviewView cwd={cwd} scope={scope} panelApi={props.api} />;
+}
+
+/** The parts of a dockview panel api the review listens to (absent in an old tab / tests). */
+interface ReviewPanelApi {
+  onDidVisibilityChange?: (cb: (e: { isVisible: boolean }) => void) => { dispose(): void };
 }
 
 /**
@@ -83,10 +108,20 @@ export function ReviewPanel(props: IDockviewPanelProps<ReviewParams>) {
  * Fetching: the list once per scope, through the auto-fetch primitive
  * (`state/autoFetch`) keyed by the change id — an address, never the list's
  * length or contents — so mounting reads it once, an empty or failed answer does
- * not refire, and ↻ / 다시 시도 are the only re-reads. A file's two sides are
+ * not refire. Re-reads: ↻ / 다시 시도, and — for a live scope — the tab being
+ * asked for again or shown again (see the effect below). A file's two sides are
  * read only when that file is shown ({@link ReviewFileDiff}).
  */
-export function ReviewView({ cwd, scope }: { cwd: string; scope: ReviewScope }) {
+export function ReviewView({
+  cwd,
+  scope,
+  panelApi,
+}: {
+  cwd: string;
+  scope: ReviewScope;
+  /** The tab's panel api — its events re-read a live scope ({@link relistOn}). */
+  panelApi?: object;
+}) {
   const key = changeId(cwd, scope);
   const lists = useAutoFetch<ReviewList>();
   // The scope object may be rebuilt on each render (an old layout's tab builds
@@ -105,6 +140,23 @@ export function ReviewView({ cwd, scope }: { cwd: string; scope: ReviewScope }) 
   useEffect(() => {
     if (shouldAutoFetch(lists.get(key))) fetchList();
   }, [lists, key, fetchList]);
+  // Re-reads come from EVENTS only — the tab asked for again, or shown again —
+  // and only for a live scope (relistOn). What the list said (empty, failed,
+  // unchanged) never triggers one; a failure waits for the next event or a button.
+  useEffect(() => {
+    if (!panelApi) return;
+    const on = (e: RelistEvent) => {
+      if (relistOn(scopeRef.current, e)) fetchList();
+    };
+    const off = onRerequest(panelApi, () => on({ type: "rerequest" }));
+    const sub = (panelApi as ReviewPanelApi).onDidVisibilityChange?.((e) =>
+      on({ type: "visibility", isVisible: e.isVisible }),
+    );
+    return () => {
+      off();
+      sub?.dispose();
+    };
+  }, [panelApi, fetchList]);
 
   const got = lists.get(key);
   const value = got.value;

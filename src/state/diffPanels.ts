@@ -6,6 +6,22 @@ import { REVIEW_KIND, type ReviewParams } from "./reviewScope";
 type Dock = Pick<DockviewApi, "getPanel" | "addPanel" | "activeGroup">;
 
 /**
+ * "Asked for again" listeners, keyed by the open panel's api object (a panel id
+ * is not unique across the two surfaces of a window). The review tab registers
+ * here; {@link openDiffPanel} calls it when a request activates an open tab. Not
+ * in params, so nothing variable is saved into the layout.
+ */
+const rerequested = new WeakMap<object, () => void>();
+
+/** Listen for "this open tab was asked for again" — returns the unsubscribe. */
+export function onRerequest(panelApi: object, cb: () => void): () => void {
+  rerequested.set(panelApi, cb);
+  return () => {
+    if (rerequested.get(panelApi) === cb) rerequested.delete(panelApi);
+  };
+}
+
+/**
  * The id of the tab `spec` lands on in `dock`: an open tab of that change, else
  * the id a new tab gets. A commit review is also the restored commit-diff tab of
  * a layout saved before the review tab (`diff:<cwd>:<hash>` — `DiffPanel` shows
@@ -34,6 +50,7 @@ export function openDiffPanel(dock: Dock, spec: DiffSpec): void {
   const existing = dock.getPanel(id);
   if (existing) {
     existing.api.setActive();
+    rerequested.get(existing.api)?.();
     return;
   }
   if ("scope" in spec) {
