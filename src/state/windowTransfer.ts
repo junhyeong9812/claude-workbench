@@ -5,6 +5,7 @@ import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useAppStore } from "./store";
 import { beginTransfer, endTransfer } from "./panelTransfer";
 import { closeIfEphemeralPanel } from "./ephemeralPanels";
+import { REVIEW_KIND } from "./reviewScope";
 
 /** P6 D3: 전송 커밋(target ok) 알림 — claudeStatus로의 직접 의존을 역전한다.
  * 등록자는 claudeStatusGlobal.init(창당 1회, 앱 마운트 시 — 전송은 사용자
@@ -30,6 +31,8 @@ const KNOWN_COMPONENTS = new Set([
   "codexterm",
   "editor",
   "diff",
+  // 리뷰 탭은 params 가 범위의 주소뿐이라 다른 창에서도 그대로 다시 연다.
+  REVIEW_KIND,
 ]);
 
 /** Spec needed to re-create a panel in another window with the SAME session. */
@@ -56,7 +59,8 @@ let seq = 0;
 const READY_TIMEOUT_MS = 8000;
 const ACCEPT_TIMEOUT_MS = 8000;
 
-function panelSpecOf(panel: IDockviewPanel): { spec: PanelSpec; project: string | null } {
+/** Exported for the transfer test (which kinds survive the move). */
+export function panelSpecOf(panel: IDockviewPanel): { spec: PanelSpec; project: string | null } {
   const params = (panel.params ?? {}) as Record<string, unknown>;
   const kind = params.kind;
   const component = typeof kind === "string" && KNOWN_COMPONENTS.has(kind) ? kind : "placeholder";

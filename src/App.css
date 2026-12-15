@@ -2505,6 +2505,124 @@ body {
   overflow: auto;
 }
 
+/* Review tab (diff/ReviewPanel.tsx) — header + [file list | line diff].
+   반응형: the tab can sit in a narrow split, so the panel itself is the
+   container and the list stacks above the diff when it is narrow (the list must
+   never push the diff out). No fixed-position descendants here (the diff is
+   read-only CodeMirror — no tooltips), so inline-size containment is safe. */
+.diff-review {
+  container-type: inline-size;
+  container-name: diff-review;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--fg, #cdd6f4);
+}
+.diff-review-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 0.8em;
+  color: var(--fg-dim);
+  background: rgba(127, 127, 127, 0.08);
+  border-bottom: 1px solid var(--border, #333);
+}
+.diff-review-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-weight: 600;
+}
+.diff-review-count,
+.diff-review-pos {
+  flex: 0 0 auto;
+  opacity: 0.6;
+  white-space: nowrap;
+}
+.diff-review-spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.diff-review-msg {
+  padding: 12px;
+  color: var(--fg-dim);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.diff-review-err {
+  color: var(--st-danger);
+}
+.diff-review-row {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+.diff-review-files {
+  flex: 0 0 clamp(160px, 28%, 300px);
+  min-width: 0;
+  overflow: auto;
+  outline: none;
+  border-right: 1px solid var(--border, #333);
+}
+.diff-review-files:focus {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.diff-review-file {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 0.82em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.diff-review-file:hover {
+  background: rgba(127, 127, 127, 0.08);
+}
+.diff-review-file.sel {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.diff-review-status {
+  flex: 0 0 1.2em;
+  font-family: var(--mono, monospace);
+  font-weight: 600;
+}
+.diff-review-file-name {
+  flex: 0 0 auto;
+}
+.diff-review-file-dir,
+.diff-review-file-old {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.55;
+}
+.diff-review-view {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+@container diff-review (max-width: 520px) {
+  .diff-review-row {
+    flex-direction: column;
+  }
+  .diff-review-files {
+    flex: 0 0 auto;
+    max-height: 35%;
+    border-right: none;
+    border-bottom: 1px solid var(--border, #333);
+  }
+}
+
 /* ---- Main area (dockview) ---- */
 .main-area {
   display: flex;

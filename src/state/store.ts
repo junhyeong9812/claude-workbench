@@ -17,6 +17,7 @@ import {
 } from "./surfaceTree";
 import { resolveVisibleDual } from "./dualSurface";
 import { resolveLayerMode } from "./layerRouting";
+import { reviewPanelId, type ReviewScope } from "./reviewScope";
 import { basename } from "../utils/path";
 
 /** Clamp a font size to the allowed range (also normalizes NaN). */
@@ -379,8 +380,8 @@ function secondaryIsVisible(s: {
 /** Diff view layout: one column with deletions above insertions, or two sides. */
 export type DiffLayout = "unified" | "split";
 
-/** A request to open a diff in the main area (file change or a commit). */
-export interface DiffSpec {
+/** A request to open one changed file's diff in the main area. */
+export interface FileDiffSpec {
   title: string;
   cwd: string;
   /** File diff: the path (+ `staged`). */
@@ -392,10 +393,20 @@ export interface DiffSpec {
   hash?: string;
 }
 
+/** A request to open a review tab: every changed file of `scope`. */
+export interface ReviewDiffSpec {
+  title: string;
+  cwd: string;
+  scope: ReviewScope;
+}
+
+/** A request to open a diff in the main area (one file, or a review of a scope). */
+export type DiffSpec = FileDiffSpec | ReviewDiffSpec;
+
 /** The dock panel id of a diff request — scoped by cwd (two repos can share a
- * path or hash). `diff:<cwd>:<hash>` is also how the 🤖리뷰 button finds the
- * commit diff. */
+ * path or hash). A review's id comes from its change id ({@link reviewPanelId}). */
 export function diffPanelId(spec: DiffSpec): string {
+  if ("scope" in spec) return reviewPanelId(spec.cwd, spec.scope);
   if (spec.hash) return `diff:${spec.cwd}:${spec.hash}`;
   // A conflicted file compares other sides than its unstaged diff — its own panel.
   if (spec.conflict) return `diff:${spec.cwd}:${spec.path}:conflict`;

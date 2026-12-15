@@ -8,10 +8,12 @@ import { CodexTermPanel } from "./CodexTermPanel";
 import { ClaudeTermPanel } from "./ClaudeTermPanel";
 import { EditorPanel } from "./EditorPanel";
 import { DiffPanel } from "./DiffPanel";
+import { ReviewPanel } from "./diff/ReviewPanel";
 import { TimelinePeekPanel } from "./TimelinePeekPanel";
 import { MemoPanel } from "./MemoPanel";
 import { PEEK_KIND } from "../state/timelinePeek";
 import { MEMO_KIND } from "../state/projectMemo";
+import { REVIEW_KIND } from "../state/reviewScope";
 import { ClaudeTab } from "./ClaudeTab";
 import { SshTab } from "./SshTab";
 
@@ -32,6 +34,8 @@ export const components = {
   claudeterm: ClaudeTermPanel,
   editor: EditorPanel,
   diff: DiffPanel,
+  // 묶음 리뷰 탭 — 범위의 주소만 params 로 들고, 세션을 소유하지 않는 일반 탭(복원 대상).
+  [REVIEW_KIND]: ReviewPanel,
   // 우측 단발성 타임라인 peek — 세션을 소유하지 않는 읽기 전용 패널.
   [PEEK_KIND]: TimelinePeekPanel,
   // 프로젝트 메모장 — 세션을 소유하지 않는 일반 탭(복원 대상).

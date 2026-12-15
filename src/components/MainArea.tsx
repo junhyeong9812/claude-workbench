@@ -8,7 +8,8 @@ import "dockview-react/dist/styles/dockview.css";
 import { resolveCloseRequest } from "./sessionClose";
 import { CloseSessionModal } from "./CloseSessionModal";
 import { emit, listen } from "@tauri-apps/api/event";
-import { diffPanelId, useAppStore } from "../state/store";
+import { useAppStore } from "../state/store";
+import { openDiffPanel } from "../state/diffPanels";
 import { useSurfaceProject, useSurfaceId } from "../state/surfaceContext";
 import { useClaudeUi } from "../state/claudeUi";
 import { recallArea, forgetArea, type PanelArea } from "../state/panelFocus";
@@ -413,7 +414,8 @@ export function MainArea({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorOpenRequest, apiReady, activeProject, layerMode]);
 
-  // Open a diff panel (changed file or commit) when requested from the Git panel.
+  // Open a diff panel (changed file or commit) or a review tab when requested from
+  // the Git panel / commit sidebar — in this surface's dock, one tab per id.
   // (통합·개발 두 레이어가 동시 마운트되므로 앞 레이어인 통합 모드일 때만 소비한다 —
   // 개발 모드면 요청을 클리어하지 않고 남겨 두어 통합 복귀 시 소비된다: 유실≠소비.)
   useEffect(() => {
@@ -423,20 +425,7 @@ export function MainArea({
     const api = apiRef.current;
     if (!api) return;
     requestDiff(null, mySurfaceId);
-    // Scope the dedupe key by cwd: with multi-root, two repos can share a path or
-    // commit hash, and a cwd-less key would reactivate the wrong repo's diff (codex P1).
-    const key = diffPanelId(spec);
-    const existing = api.panels.find((p) => p.id === key);
-    if (existing) {
-      existing.api.setActive();
-      return;
-    }
-    api.addPanel({
-      id: key,
-      component: "diff",
-      title: spec.title,
-      params: { kind: "diff", ...spec },
-    });
+    openDiffPanel(api, spec);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [diffRequest, activeProject, layerMode]);
 
