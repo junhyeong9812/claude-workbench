@@ -8,7 +8,7 @@ import "dockview-react/dist/styles/dockview.css";
 import { resolveCloseRequest } from "./sessionClose";
 import { CloseSessionModal } from "./CloseSessionModal";
 import { emit, listen } from "@tauri-apps/api/event";
-import { useAppStore } from "../state/store";
+import { diffPanelId, useAppStore } from "../state/store";
 import { useSurfaceProject, useSurfaceId } from "../state/surfaceContext";
 import { useClaudeUi } from "../state/claudeUi";
 import { recallArea, forgetArea, type PanelArea } from "../state/panelFocus";
@@ -425,9 +425,7 @@ export function MainArea({
     requestDiff(null, mySurfaceId);
     // Scope the dedupe key by cwd: with multi-root, two repos can share a path or
     // commit hash, and a cwd-less key would reactivate the wrong repo's diff (codex P1).
-    const key = spec.hash
-      ? `diff:${spec.cwd}:${spec.hash}`
-      : `diff:${spec.cwd}:${spec.path}:${spec.staged ? 1 : 0}`;
+    const key = diffPanelId(spec);
     const existing = api.panels.find((p) => p.id === key);
     if (existing) {
       existing.api.setActive();

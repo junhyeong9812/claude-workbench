@@ -392,6 +392,16 @@ export interface DiffSpec {
   hash?: string;
 }
 
+/** The dock panel id of a diff request — scoped by cwd (two repos can share a
+ * path or hash). `diff:<cwd>:<hash>` is also how the 🤖리뷰 button finds the
+ * commit diff. */
+export function diffPanelId(spec: DiffSpec): string {
+  if (spec.hash) return `diff:${spec.cwd}:${spec.hash}`;
+  // A conflicted file compares other sides than its unstaged diff — its own panel.
+  if (spec.conflict) return `diff:${spec.cwd}:${spec.path}:conflict`;
+  return `diff:${spec.cwd}:${spec.path}:${spec.staged ? 1 : 0}`;
+}
+
 /**
  * Global shell state.
  *
