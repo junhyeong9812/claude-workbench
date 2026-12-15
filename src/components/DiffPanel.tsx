@@ -3,7 +3,7 @@ import { errText } from "../utils/error";
 import type { IDockviewPanelProps } from "dockview-react";
 import { invoke } from "@tauri-apps/api/core";
 import { DiffView } from "./diff/DiffView";
-import { compareFile, compareFiles, useComparePair } from "./diff/compare";
+import { compareFile, compareHead, useComparePair } from "./diff/compare";
 
 /** Fixed line metrics for diff virtualization (must match .diff-line CSS). */
 const LINE_H = 18;
@@ -57,21 +57,18 @@ export function DiffPanel(props: IDockviewPanelProps<DiffParams>) {
   return <CommitDiffPanel {...props} />;
 }
 
-/** The uncommitted-work scope — its pinned left side is HEAD (or nothing yet). */
-const WORKTREE_SCOPE = { kind: "worktree" } as const;
-
 /**
  * One changed file of the Git panel, keeping its staged / unstaged split:
  * staged = HEAD ↔ index, unstaged = index ↔ working tree. A conflicted path has
  * no single staged content, so it compares HEAD ↔ working tree (the file with
- * its conflict markers). HEAD is pinned through `git_compare_files` (worktree
- * scope), which answers "no commit yet" as an absent left side.
+ * its conflict markers). HEAD comes from `git_compare_head` alone ("no commit
+ * yet" = an absent left side) — not from listing every change in the work tree.
  */
 function FileDiffPanel(p: DiffParams & { cwd: string; path: string }) {
   const { cwd, path, staged, conflict } = p;
   const load = useCallback(async () => {
     if (!staged && !conflict) return compareFile(cwd, { kind: "index" }, { kind: "worktree" }, path);
-    const head = (await compareFiles(cwd, WORKTREE_SCOPE)).left;
+    const head = await compareHead(cwd);
     return compareFile(cwd, head, conflict ? { kind: "worktree" } : { kind: "index" }, path);
   }, [cwd, path, staged, conflict]);
   const { pair, error, reload } = useComparePair(load);

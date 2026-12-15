@@ -23,7 +23,7 @@ pub use branch::{
 };
 pub use history::{
     commit_file_content, commit_file_diff, commit_files, commit_message, compare_file,
-    compare_files, diff, head_message, log, show, BaseRef, Commit, CommitFile, CompareFile,
+    compare_files, compare_head, diff, head_message, log, show, BaseRef, Commit, CommitFile, CompareFile,
     CompareList, ComparePair, CompareRev, CompareTarget, FileSide,
 };
 pub use rewrite::{

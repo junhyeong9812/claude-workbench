@@ -250,7 +250,6 @@ function answer(map: Record<string, unknown>) {
 const calls = (cmd: string) => invoke.mock.calls.filter((c) => c[0] === cmd).map((c) => c[1]);
 
 describe("Git panel file diff — keeps staged / unstaged apart", () => {
-  const list = (left: unknown) => ({ left, right: { kind: "worktree" }, base_ref: null, files: [] });
 
   it("unstaged = index ↔ working tree", async () => {
     answer({ git_compare_file: { left: text("a\n"), right: text("b\n") } });
@@ -262,25 +261,27 @@ describe("Git panel file diff — keeps staged / unstaged apart", () => {
     expect(host.querySelector(".cm-editor")).not.toBeNull();
   });
 
-  it("staged = HEAD (pinned) ↔ index", async () => {
-    answer({ git_compare_files: list(HEAD), git_compare_file: { left: text("a\n"), right: text("b\n") } });
+  it("staged = HEAD ↔ index, with HEAD read alone (not the whole change list)", async () => {
+    answer({ git_compare_head: HEAD, git_compare_file: { left: text("a\n"), right: text("b\n") } });
     await render(<DiffPanel {...panel({ cwd: "/r", path: "a.ts", staged: true })} />);
-    expect(calls("git_compare_files")).toEqual([{ cwd: "/r", target: { kind: "worktree" } }]);
+    expect(calls("git_compare_files")).toHaveLength(0);
+    expect(calls("git_compare_head")).toEqual([{ cwd: "/r" }]);
     expect(calls("git_compare_file")).toEqual([
       { cwd: "/r", left: HEAD, right: { kind: "index" }, path: "a.ts", oldPath: null },
     ]);
   });
 
   it("staged with no commit yet compares nothing ↔ index (a new file)", async () => {
-    answer({ git_compare_files: list(ABSENT), git_compare_file: { left: ABSENT, right: text("s\n") } });
+    answer({ git_compare_head: ABSENT, git_compare_file: { left: ABSENT, right: text("s\n") } });
     await render(<DiffPanel {...panel({ cwd: "/r", path: "s.txt", staged: true })} />);
     expect(calls("git_compare_file")[0]).toMatchObject({ left: ABSENT, right: { kind: "index" } });
     expect(host.querySelector(".diff-view-note")?.textContent).toBe("새 파일");
   });
 
   it("a conflicted file = HEAD ↔ working tree (the index has no single content)", async () => {
-    answer({ git_compare_files: list(HEAD), git_compare_file: { left: text("a\n"), right: text("<<<<<<<\n") } });
+    answer({ git_compare_head: HEAD, git_compare_file: { left: text("a\n"), right: text("<<<<<<<\n") } });
     await render(<DiffPanel {...panel({ cwd: "/r", path: "c.ts", staged: false, conflict: true })} />);
+    expect(calls("git_compare_files")).toHaveLength(0);
     expect(calls("git_compare_file")).toEqual([
       { cwd: "/r", left: HEAD, right: { kind: "worktree" }, path: "c.ts", oldPath: null },
     ]);

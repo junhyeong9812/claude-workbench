@@ -317,6 +317,17 @@ fn head_commit(root: &str) -> Result<Option<String>, String> {
         .map_err(|_| "HEAD 가 커밋을 가리키지 않습니다 (손상된 ref)".to_string())
 }
 
+/// HEAD as a comparison side: its commit, or [`CompareRev::Absent`] when HEAD is
+/// unborn (no commit yet). A HEAD that does not reach a commit is an error. Lets
+/// one file's staged diff pin HEAD without listing every change in the work tree.
+pub fn compare_head(cwd: &str) -> Result<CompareRev, String> {
+    let root = repo_root(cwd)?;
+    Ok(match head_commit(&root)? {
+        Some(hash) => CompareRev::Commit { hash },
+        None => CompareRev::Absent,
+    })
+}
+
 /// The branch comparison's base: `origin/HEAD`'s target, else local `main`, else
 /// an error (an empty list would pass for "no changes").
 fn branch_base(root: &str) -> Result<BaseRef, String> {
@@ -1419,6 +1430,23 @@ mod tests {
         assert!(matches!(&p.right, FileSide::Text { text } if text.contains("<<<<<<<")), "{p:?}");
         // Reading the index never wrote it.
         assert_eq!(std::fs::read(d.join(".git").join("index")).unwrap(), index_before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn head_as_a_side_is_its_commit_absent_when_unborn_and_an_error_when_broken() {
+        let d = init_repo("head");
+        let cwd = d.to_str().unwrap();
+        assert_eq!(compare_head(cwd).unwrap(), CompareRev::Absent);
+        write(&d, "a.txt", b"a\n");
+        let c = commit_all(cwd, "init");
+        assert_eq!(compare_head(cwd).unwrap(), CompareRev::Commit { hash: c });
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(matches!(compare_head(sub.to_str().unwrap()), Ok(CompareRev::Commit { .. })));
+        let br = run_git(cwd, &["symbolic-ref", "HEAD"]).unwrap();
+        std::fs::write(d.join(".git").join(&br), "0000000000000000000000000000000000000001\n").unwrap();
+        assert!(compare_head(cwd).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

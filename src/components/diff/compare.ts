@@ -48,6 +48,9 @@ export const compareFile = (
   oldPath: string | null = null,
 ) => invoke<ComparePair>("git_compare_file", { cwd, left, right, path, oldPath });
 
+/** `git_compare_head` — HEAD as a side (`absent` before the first commit). */
+export const compareHead = (cwd: string) => invoke<CompareRev>("git_compare_head", { cwd });
+
 /** `git_compare_files` — the changed files of a scope, both sides pinned. */
 export const compareFiles = (
   cwd: string,

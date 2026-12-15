@@ -261,6 +261,13 @@ pub fn git_compare_file(
     core_lib::git::compare_file(&cwd, &left, &right, &path, old_path.as_deref()).map_err(AppError::new)
 }
 
+/// HEAD as a comparison side (`absent` before the first commit) — the left of
+/// one file's staged diff, without listing the whole work tree. Read-only.
+#[tauri::command]
+pub fn git_compare_head(cwd: String) -> Result<core_lib::git::CompareRev, AppError> {
+    core_lib::git::compare_head(&cwd).map_err(AppError::new)
+}
+
 #[tauri::command]
 pub fn git_tags(cwd: String) -> Result<Vec<String>, AppError> {
     core_lib::git::tags(&cwd).map_err(AppError::new)
