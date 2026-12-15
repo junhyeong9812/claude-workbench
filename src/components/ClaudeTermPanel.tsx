@@ -9,6 +9,7 @@ import {
 } from "./pty";
 import { ViewModeToggle } from "./ViewModeToggle";
 import { errText } from "../utils/error";
+import { hasNonAscii, needsGtkImeWorkaround, replacementToPty } from "../utils/imeWorkaround";
 import type { TerminalOutputEvent, SnapshotResult } from "../types";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Terminal } from "@xterm/xterm";
@@ -950,8 +951,49 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
     // ASCII/control only, so any CJK in onData is an IME duplicate we already
     // handled. English, arrows, space, enter, and escape sequences are ASCII and
     // pass through untouched.
+    // Which IME path applies — see `needsGtkImeWorkaround`.
+    const gtkImeWorkaround = needsGtkImeWorkaround(navigator.userAgent);
     const ta = term.textarea;
-    if (ta) {
+    // macOS IME: we send all non-ASCII text from the textarea's own events and
+    // drop non-ASCII `onData` (below). Measured in the app (Tauri WKWebView,
+    // 2-Set Korean): no composition events; the first jamo and some whole
+    // syllables arrive as `insertText`, every syllable change as
+    // `insertReplacementText` (`ㅇ` → `아`), and `keydown` lands *after* the
+    // input event — which makes xterm forward some `insertText` and silently skip
+    // others ("안녕하세요" → "안녕세요"), and never forward replacements.
+    // Safari-style composition (other IMEs) is covered by `compositionend`.
+    if (ta && !gtkImeWorkaround) {
+      const sendText = (text: string) => {
+        if (!text || sessionId == null || inputLockedRef.current || !isDriverRef.current) return;
+        invoke("claude_write", {
+          id: sessionId,
+          data: Array.from(new TextEncoder().encode(text)),
+        }).catch(() => {});
+      };
+      let beforeReplace: string | null = null;
+      ta.addEventListener(
+        "beforeinput",
+        (e) => {
+          beforeReplace = (e as InputEvent).inputType === "insertReplacementText" ? ta.value : null;
+        },
+        true,
+      );
+      ta.addEventListener(
+        "input",
+        (e) => {
+          const ev = e as InputEvent;
+          if (ev.inputType === "insertReplacementText") {
+            if (beforeReplace != null) sendText(replacementToPty(beforeReplace, ta.value));
+            beforeReplace = null;
+          } else if (ev.inputType === "insertText" && !ev.isComposing && hasNonAscii(ev.data ?? "")) {
+            sendText(ev.data ?? "");
+          }
+        },
+        true,
+      );
+      ta.addEventListener("compositionend", (e) => sendText((e as CompositionEvent).data));
+    }
+    if (ta && gtkImeWorkaround) {
       ta.addEventListener("compositionend", (e) => {
         const text = (e as CompositionEvent).data;
         if (text && sessionId != null && !inputLockedRef.current && isDriverRef.current) {
@@ -1388,9 +1430,9 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       // Drop IME composition output (multi-byte / non-ASCII) — Hangul only
       // arrives legitimately via `compositionend` (handled above); any CJK here
       // is a duplicate. Keyboard input through onData is ASCII/control only.
-      for (const ch of d) {
-        if ((ch.codePointAt(0) ?? 0) > 0x7f) return;
-      }
+      // Non-ASCII text arrives through the IME listeners above (both paths), so
+      // any here is a duplicate (GTK) or an unreliable copy (macOS).
+      if (hasNonAscii(d)) return;
       const bytes = Array.from(new TextEncoder().encode(d));
       invoke("claude_write", { id: sessionId, data: bytes }).catch(() => {});
     });

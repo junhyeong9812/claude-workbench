@@ -859,7 +859,9 @@ mod tests {
             .map(|c| c.path.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["rollout-mine.jsonl"], "앱이 띄운 TUI 전사만 후보다");
-        assert_eq!(cands[0].cwd.as_deref(), Some("/tmp"));
+        // cwd 는 정규화돼 나온다 — macOS 에서 `/tmp` 는 `/private/tmp`.
+        let tmp = std::fs::canonicalize("/tmp").unwrap();
+        assert_eq!(cands[0].cwd.as_deref(), tmp.to_str());
         assert!(cands[0].started_ms.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }

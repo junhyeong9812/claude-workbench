@@ -196,9 +196,17 @@ pub fn is_scratch_dir(path: &std::path::Path) -> bool {
     // 실행별 스크래치(`…-refine-<suffix>`)도 우리 것이다 — codex 검증이 매번 새로
     // 만들고 지우는 디렉토리가 여기 걸린다. 접두사가 `refine-`까지 포함하므로
     // /tmp 아래 일반 프로젝트가 잘못 걸리지 않는다(리뷰 #8의 과광 방지 유지).
-    target
-        .to_str()
-        .is_some_and(|s| s.starts_with(&format!("{REFINE_WORKDIR}-")))
+    // 접두사도 같은 방식으로 정규화해 비교한다 — macOS 는 `/tmp` 가
+    // `/private/tmp` 심링크라, 정규화한 target 을 원문 접두사와 비교하면 항상 빗나간다.
+    let refine = std::path::Path::new(REFINE_WORKDIR);
+    let canon_refine = match (refine.parent(), refine.file_name()) {
+        (Some(parent), Some(name)) => canon(parent).join(name),
+        _ => refine.to_path_buf(),
+    };
+    [refine.to_path_buf(), canon_refine].iter().any(|base| {
+        let prefix = format!("{}-", base.display());
+        target.to_str().is_some_and(|s| s.starts_with(&prefix))
+    })
 }
 
 /// Model/effort selection for one invocation. `None` = let the CLI use its

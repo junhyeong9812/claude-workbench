@@ -872,6 +872,9 @@ mod tests {
         std::fs::write(pid_dir.join("cmdline"), b"claude\0").unwrap();
         let cwd = root.join("cwd-target");
         std::fs::create_dir_all(&cwd).unwrap();
+        // A real `/proc/<pid>/cwd` resolves to a canonical path; make the fake one
+        // canonical too (macOS temp dirs live behind the `/var` → `/private/var` link).
+        let cwd = cwd.canonicalize().unwrap();
         std::os::unix::fs::symlink(&cwd, pid_dir.join("cwd")).unwrap();
         if let Some(ticks) = stat_ticks {
             // Field 2 carries spaces and parens on purpose: the parser must find

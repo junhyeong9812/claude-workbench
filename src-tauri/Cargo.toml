@@ -29,5 +29,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 core_lib = { path = "../core", package = "core" }
 # OS keychain for SSH secrets (passwords / key passphrases). `sync-secret-service`
 # uses the Secret Service (gnome-keyring/KWallet) over the system libdbus;
-# `crypto-rust` avoids an OpenSSL build dependency.
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+# `crypto-rust` avoids an OpenSSL build dependency. `apple-native` stores them in
+# the macOS Keychain — without it keyring falls back to an in-memory mock on
+# macOS and saved secrets vanish when the app quits. Each feature only takes
+# effect on its own platform.
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "apple-native"] }
