@@ -20,6 +20,12 @@ export function unregisterSurface(key: string, api?: DockviewApi): void {
   if (!api || apis.get(key) === api) apis.delete(key);
 }
 
+/** 이 surface 의 dock api (없으면 null) — 요청을 보내기 전에 그 dock 에서 어느 탭에
+ * 닿을지 알아야 하는 쪽(🤖 리뷰의 referencePanelId)이 쓴다. */
+export function surfaceDock(key: string): DockviewApi | null {
+  return apis.get(key) ?? null;
+}
+
 /** uuid 세션을 소유한 패널을 전 surface에서 찾는다 (없으면 null).
  * dispose 직후의 stale api가 남아 있을 수 있어 조회는 방어적으로. */
 export function findSessionPanel(uuid: string) {

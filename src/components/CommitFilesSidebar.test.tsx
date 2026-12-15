@@ -15,6 +15,8 @@ import { CommitFilesSidebar } from "./CommitFilesSidebar";
 import { useAppStore } from "../state/store";
 import { openDiffPanel } from "../state/diffPanels";
 import { reviewPanelId } from "../state/reviewScope";
+import { registerSurface, unregisterSurface } from "../state/surfaceRegistry";
+import type { DockviewApi } from "dockview-react";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -89,5 +91,20 @@ describe("commit sidebar → review tab", () => {
     expect(added).toEqual([reviewPanelId("/r", { kind: "commit", hash: C })]);
     expect(s.claudeOpenRequest.primary?.referencePanelId).toBe(added[0]);
     expect(s.claudeOpenRequest.primary?.project).toBe("/r");
+  });
+});
+
+describe("N1 — 🤖 리뷰 beside a restored old commit-diff tab", () => {
+  it("refers to the old tab's id when that is the tab the dock activates", async () => {
+    const legacy = `diff:/r:${C}`;
+    const api = { getPanel: (id: string) => (id === legacy ? { id } : undefined) } as unknown as DockviewApi;
+    registerSurface("primary", api);
+    try {
+      await mount();
+      await act(async () => button("🤖 리뷰").click());
+      expect(useAppStore.getState().claudeOpenRequest.primary?.referencePanelId).toBe(legacy);
+    } finally {
+      unregisterSurface("primary", api);
+    }
   });
 });

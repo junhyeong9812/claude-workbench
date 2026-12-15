@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { errText } from "../utils/error";
-import { diffPanelId, useAppStore, type ReviewDiffSpec } from "../state/store";
+import { useAppStore, type ReviewDiffSpec } from "../state/store";
+import { diffTabId } from "../state/diffPanels";
+import { surfaceDock } from "../state/surfaceRegistry";
 import { commitReviewSeed } from "../state/seedPrompts";
 import { loadAgentOptions, spawnOptionFields } from "../state/agentOptions";
 
@@ -115,8 +117,9 @@ export function CommitFilesSidebar() {
     );
     // Open the commit's review tab (left) and the review-dedicated Claude
     // session to its right — genuine side-by-side. The session is placed beside
-    // the panel whose id is `diffPanelId(review)` — the same function the dock
-    // uses to name that tab, so the two can never disagree. Close the history
+    // the tab `diffTabId` names — the same function the dock uses to pick the tab
+    // it opens or activates (an old layout's commit-diff tab included), so the two
+    // can never disagree. Close the history
     // overlay so the dockview panels are visible.
     // P5 경계: 전역 CommitFilesSidebar(git-history 오버레이는 앱-전역 단일 인프라)
     // → 리뷰 탭/Claude가 primary dock에 열린다. 표면-지역화는 P6.
@@ -126,7 +129,7 @@ export function CommitFilesSidebar() {
       project: root,
       seed,
       title: `리뷰 ${commit.slice(0, 8)}`,
-      referencePanelId: diffPanelId(review),
+      referencePanelId: diffTabId(surfaceDock("primary"), review),
       // 모델·강도는 마지막에 고른 설정을 상속한다 (옵션 UI는 주 표면 2곳에만).
       ...spawnOptionFields(loadAgentOptions("claude")),
     });

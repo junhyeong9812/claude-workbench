@@ -6,7 +6,7 @@
  * between windows as itself.
  */
 import { describe, expect, it, vi } from "vitest";
-import { openDiffPanel } from "./diffPanels";
+import { diffTabId, openDiffPanel } from "./diffPanels";
 import { reviewPanelId } from "./reviewScope";
 import { closeEphemeralPanels, closeIfEphemeralPanel, isEphemeralParams } from "./ephemeralPanels";
 import { panelSpecOf } from "./windowTransfer";
@@ -141,5 +141,36 @@ describe("a review tab moves between windows with its params untouched", () => {
       expect(spec.component).toBe("review");
       expect(spec.params).toEqual({ kind: "review", cwd: "/r", scope });
     }
+  });
+});
+
+describe("N1 — an old layout's commit-diff tab is the same change as the commit review", () => {
+  const H = "e".repeat(40);
+  const legacy = `diff:/r:${H}`;
+
+  it("a commit review activates the restored old tab instead of opening a second one", () => {
+    const { dock, raw, setActive } = fakeDock({ panels: [legacy] });
+    openDiffPanel(dock, { title: "커밋", cwd: "/r", scope: { kind: "commit", hash: H } });
+    expect(raw.addPanel).not.toHaveBeenCalled();
+    expect(setActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("the id a request lands on is the old tab's id while it is open, the new id otherwise", () => {
+    const spec = { title: "커밋", cwd: "/r", scope: { kind: "commit" as const, hash: H } };
+    expect(diffTabId(fakeDock({ panels: [legacy] }).dock, spec)).toBe(legacy);
+    expect(diffTabId(fakeDock().dock, spec)).toBe(reviewPanelId("/r", spec.scope));
+    expect(diffTabId(null, spec)).toBe(reviewPanelId("/r", spec.scope));
+  });
+
+  it("an open new review tab wins over an old one (both open)", () => {
+    const id = reviewPanelId("/r", { kind: "commit", hash: H });
+    const spec = { title: "커밋", cwd: "/r", scope: { kind: "commit" as const, hash: H } };
+    expect(diffTabId(fakeDock({ panels: [legacy, id] }).dock, spec)).toBe(id);
+  });
+
+  it("the old id is only for commits — a worktree review never activates an old diff tab", () => {
+    const { dock, raw } = fakeDock({ panels: ["diff:/r:worktree"] });
+    openDiffPanel(dock, { title: "변경", cwd: "/r", scope: { kind: "worktree" } });
+    expect(raw.addPanel).toHaveBeenCalledTimes(1);
   });
 });
