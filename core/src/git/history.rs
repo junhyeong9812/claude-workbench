@@ -562,8 +562,15 @@ fn read_blob(
             let size: u64 = size.parse().map_err(|_| format!("크기를 읽지 못했습니다: {path}"))?;
             read_object(root, path, mode, oid, size, limit, worktree_form)
         }
-        [_, "commit", ..] => Err(format!("서브모듈은 내용 비교를 지원하지 않습니다: {path}")),
+        [_, "commit", oid, ..] => Ok(submodule_line(oid)),
         _ => Err(format!("파일이 아닙니다: {path}")),
+    }
+}
+
+/// A submodule (gitlink) side as `git diff` prints it: the commit it points at.
+fn submodule_line(oid: &str) -> FileSide {
+    FileSide::Text {
+        text: format!("Subproject commit {oid}\n"),
     }
 }
 
@@ -618,7 +625,7 @@ fn read_index(root: &str, path: &str, limit: u64, worktree_form: bool) -> Result
         ));
     }
     match first.as_slice() {
-        ["160000", ..] => Err(format!("서브모듈은 내용 비교를 지원하지 않습니다: {path}")),
+        ["160000", oid, _] => Ok(submodule_line(oid)),
         [mode, oid, _] => {
             let size = run_git(root, &["cat-file", "-s", oid])?;
             let size: u64 = size.parse().map_err(|_| format!("크기를 읽지 못했습니다: {path}"))?;
@@ -654,6 +661,9 @@ fn read_disk(root: &str, path: &str, limit: u64) -> Result<FileSide, String> {
         let target = std::fs::read_link(&full).map_err(|e| format!("링크를 읽지 못했습니다: {path} ({e})"))?;
         return Ok(classify(target.into_os_string().into_encoded_bytes()));
     }
+    if meta.is_dir() {
+        return read_submodule_head(&full, path);
+    }
     if !meta.is_file() {
         return Err(format!("파일이 아닙니다: {path}"));
     }
@@ -675,6 +685,26 @@ fn read_disk(root: &str, path: &str, limit: u64) -> Result<FileSide, String> {
         });
     }
     Ok(classify(bytes))
+}
+
+/// A directory on disk as a submodule side: the HEAD of the repository checked
+/// out there. Only when that directory is itself a repository's top level — git
+/// run in an uninitialized submodule (or a plain directory) would find the outer
+/// repository and answer with ITS HEAD, so that is an error instead.
+fn read_submodule_head(dir: &Path, path: &str) -> Result<FileSide, String> {
+    let not_checked_out = || format!("파일이 아니고, 체크아웃된 서브모듈도 아닙니다: {path}");
+    let d = dir.to_str().ok_or_else(not_checked_out)?;
+    let top = run_git(d, &["rev-parse", "--show-toplevel"]).map_err(|_| not_checked_out())?;
+    let same = match (std::fs::canonicalize(&top), std::fs::canonicalize(dir)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same {
+        return Err(not_checked_out());
+    }
+    let head = run_git(d, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+        .map_err(|_| format!("서브모듈의 HEAD 를 읽지 못했습니다: {path}"))?;
+    Ok(submodule_line(&head))
 }
 
 fn read_side(
@@ -1181,7 +1211,44 @@ mod tests {
     }
 
     #[test]
-    fn a_submodule_entry_is_an_explicit_error() {
+    fn a_submodule_side_is_its_commit_line_as_git_diff_shows_it() {
+        let d = init_repo("subline");
+        let cwd = d.to_str().unwrap();
+        write(&d, "a.txt", b"a\n");
+        commit_all(cwd, "init");
+        // A nested repository added as a gitlink (what a submodule records).
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let scwd = sub.to_str().unwrap();
+        run_git(scwd, &["init", "-q", "-b", "main"]).unwrap();
+        run_git(scwd, &["config", "user.name", "T"]).unwrap();
+        run_git(scwd, &["config", "user.email", "t@example.com"]).unwrap();
+        run_git(scwd, &["config", "commit.gpgsign", "false"]).unwrap();
+        write(&sub, "s.txt", b"1\n");
+        let s1 = commit_all(scwd, "s1");
+        run_git(cwd, &["add", "sub"]).unwrap();
+        run_git(cwd, &["commit", "-q", "-m", "add sub"]).unwrap();
+        let head = CompareRev::Commit { hash: run_git(cwd, &["rev-parse", "HEAD"]).unwrap() };
+        write(&sub, "s.txt", b"2\n");
+        let s2 = commit_all(scwd, "s2"); // the submodule moved on; not staged yet
+
+        let line = |h: &str| text(&format!("Subproject commit {h}\n"));
+        let staged = compare_file(cwd, &head, &CompareRev::Index, "sub", None).unwrap();
+        assert_eq!(staged, ComparePair { left: line(&s1), right: line(&s1) });
+        let unstaged = compare_file(cwd, &CompareRev::Index, &CompareRev::Worktree, "sub", None).unwrap();
+        assert_eq!(unstaged, ComparePair { left: line(&s1), right: line(&s2) });
+
+        // A submodule directory that is not checked out must not answer with the
+        // superproject's HEAD (git run inside it would find the outer repo).
+        std::fs::remove_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let r = compare_file(cwd, &CompareRev::Index, &CompareRev::Worktree, "sub", None);
+        assert!(r.as_ref().is_err_and(|e| e.contains("서브모듈")), "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_submodule_entry_in_a_commit_reads_as_its_commit_line() {
         let d = init_repo("submod");
         let cwd = d.to_str().unwrap();
         write(&d, "a.txt", b"a\n");
@@ -1190,9 +1257,8 @@ mod tests {
         run_git(cwd, &["update-index", "--add", "--cacheinfo", &format!("160000,{c},sub")]).unwrap();
         run_git(cwd, &["commit", "-q", "-m", "gitlink"]).unwrap();
         let head = run_git(cwd, &["rev-parse", "HEAD"]).unwrap();
-        let err = compare_file(cwd, &CompareRev::Absent, &CompareRev::Commit { hash: head }, "sub", None)
-            .unwrap_err();
-        assert!(err.contains("서브모듈"), "{err}");
+        let p = compare_file(cwd, &CompareRev::Absent, &CompareRev::Commit { hash: head }, "sub", None).unwrap();
+        assert_eq!(p.right, text(&format!("Subproject commit {c}\n")));
         let _ = std::fs::remove_dir_all(&d);
     }
 
