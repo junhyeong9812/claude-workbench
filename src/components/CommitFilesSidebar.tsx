@@ -136,6 +136,17 @@ export function CommitFilesSidebar() {
         <span className="commit-files-count">{files.length}개 파일</span>
         <button
           className="commit-review-btn"
+          title="이 커밋의 바뀐 파일을 리뷰 탭에서 이어 보기"
+          onClick={() => {
+            // P5 경계: 이 사이드바는 앱-전역(표면 밖)이라 주 표면 dock 에 연다(🤖 리뷰와 같다).
+            requestDiff({ title: `커밋 ${short}`, cwd: root, scope: { kind: "commit", hash: commit } });
+            closeGitHistory();
+          }}
+        >
+          커밋 리뷰
+        </button>
+        <button
+          className="commit-review-btn"
           title="이 커밋을 에이전트와 코드리뷰 (리뷰 전용 세션)"
           disabled={files.length === 0}
           onClick={startReview}

@@ -36,6 +36,16 @@ const STATUS = {
   ],
 };
 
+const LOG_ROW = {
+  hash: "a".repeat(40),
+  short: "aaaaaaa",
+  parents: ["b".repeat(40)],
+  author: "me",
+  date: "2026-12-15",
+  refs: "",
+  subject: "첫 커밋",
+};
+
 beforeEach(() => {
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string) => {
@@ -47,7 +57,7 @@ beforeEach(() => {
       case "git_branches":
         return { current: "main", local: ["main"], remote: [] };
       case "git_log":
-        return [];
+        return [LOG_ROW];
       default:
         return null;
     }
@@ -109,5 +119,45 @@ describe("Git panel file click → diff request keeps staged / unstaged / confli
       staged: false,
       conflict: true,
     });
+  });
+});
+
+describe("Git panel review entry points → a review request on this panel's surface", () => {
+  const byLabel = (label: string) =>
+    [...host.querySelectorAll<HTMLElement>("button")].find(
+      (b) => b.getAttribute("aria-label") === label || b.textContent?.trim() === label,
+    )!;
+
+  it("변경 전체 리뷰 asks for the uncommitted-work scope", async () => {
+    await mount();
+    await act(async () => byLabel("변경 전체 리뷰").click());
+    const req = useAppStore.getState().diffRequest;
+    expect(req.secondary).toEqual({ title: "변경 리뷰", cwd: "/r", scope: { kind: "worktree" } });
+    expect(req.primary).toBeNull();
+  });
+
+  it("기준 브랜치 대비 리뷰 asks for the branch scope (the base is the backend's choice)", async () => {
+    await mount();
+    await act(async () => byLabel("기준 브랜치 대비 리뷰").click());
+    expect(useAppStore.getState().diffRequest.secondary).toEqual({
+      title: "브랜치 리뷰",
+      cwd: "/r",
+      scope: { kind: "branch" },
+    });
+  });
+
+  it("a commit's right-click 커밋 리뷰 asks for that commit's scope", async () => {
+    await mount();
+    const row = host.querySelector<HTMLElement>(".git-commit-row-g")!;
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    await act(async () => byLabel("커밋 리뷰").click());
+    expect(useAppStore.getState().diffRequest.secondary).toEqual({
+      title: "커밋 aaaaaaaa",
+      cwd: "/r",
+      scope: { kind: "commit", hash: "a".repeat(40) },
+    });
+    expect(host.querySelector(".git-ctx-menu")).toBeNull();
   });
 });

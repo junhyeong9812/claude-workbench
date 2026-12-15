@@ -527,6 +527,14 @@ export function GitPanel() {
             >
               merge
             </button>
+            <button
+              className="git-btn"
+              title="기준 브랜치 대비 리뷰 — 원격 기본 브랜치(없으면 main)와의 공통 조상 ↔ HEAD 의 바뀐 파일을 한 탭에서"
+              aria-label="기준 브랜치 대비 리뷰"
+              onClick={() => requestDiff({ title: "브랜치 리뷰", cwd: cwd as string, scope: { kind: "branch" } }, surfaceId)}
+            >
+              기준 대비 리뷰
+            </button>
           </div>
 
           {/* ② 추적 상태 — 남는 폭을 먹어 오른쪽 그룹들을 끝으로 미는 스페이서 겸용 */}
@@ -621,8 +629,16 @@ export function GitPanel() {
             </button>
           </div>
 
-          {/* ⑤ 보기 — 목록 형태(seg 2택) · 최신 커밋 · 새로고침 */}
+          {/* ⑤ 보기 — 변경 리뷰 · 목록 형태(seg 2택) · 최신 커밋 · 새로고침 */}
           <div className="git-group">
+            <button
+              className="git-btn"
+              title="변경 전체 리뷰 — 커밋하지 않은 변경(HEAD ↔ 작업트리)의 바뀐 파일을 한 탭에서"
+              aria-label="변경 전체 리뷰"
+              onClick={() => requestDiff({ title: "변경 리뷰", cwd: cwd as string, scope: { kind: "worktree" } }, surfaceId)}
+            >
+              변경 리뷰
+            </button>
             {/* aria-pressed 토글 묶음(.seg idiom) — tablist가 아니다(사이드바 seg와 동일 근거). */}
             <div className="seg git-seg" role="group" aria-label="변경 목록 보기 형태">
               <button
@@ -937,6 +953,21 @@ export function GitPanel() {
             <div className="git-ctx-title" title={ctxMenu.commit.subject}>
               {ctxMenu.commit.short} {ctxMenu.commit.subject}
             </div>
+            <button
+              className="git-ctx-item"
+              role="menuitem"
+              onClick={() => {
+                const c = ctxMenu.commit;
+                setCtxMenu(null);
+                requestDiff(
+                  { title: `커밋 ${c.hash.slice(0, 8)}`, cwd: cwd as string, scope: { kind: "commit", hash: c.hash } },
+                  surfaceId,
+                );
+              }}
+            >
+              커밋 리뷰
+            </button>
+            <div className="git-ctx-sep" />
             {ctxMenu.commit.refs
               .split(", ")
               .some((r) => r === "HEAD" || r.startsWith("HEAD -> ")) && (
