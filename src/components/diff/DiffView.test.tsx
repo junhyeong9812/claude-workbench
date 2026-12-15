@@ -345,3 +345,293 @@ describe("commit file view — parent ↔ commit", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+// ---- added by the T02 test worker (from the spec, not the implementation) ----
+
+/** The doc of the (unified) editor — the right side of the drawn pair. */
+const shownDoc = () => {
+  const el = host.querySelector(".cm-editor") as HTMLElement | null;
+  return el ? EditorView.findFromDOM(el)!.state.doc.toString() : null;
+};
+
+/** A promise whose resolution the test controls. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("drawing cap — the boundary itself", () => {
+  it("exactly at the cap on both sides is drawn", () => {
+    const left = "x\n".repeat(DIFF_MAX_LINES);
+    const right = "x\n".repeat(DIFF_MAX_LINES - 1) + "y\n"; // same line count, last line differs
+    expect(diffContent({ left: text(left), right: text(right) })).toMatchObject({ kind: "draw", note: null });
+  });
+
+  it("one line over the cap on the LEFT side is not drawn either", () => {
+    const over = "x\n".repeat(DIFF_MAX_LINES + 1);
+    const c = diffContent({ left: text(over), right: text("x\n") });
+    expect(c.kind === "message" && c.text).toMatch(/너무 커서 비교를 그리지 않습니다.*왼쪽 30,001줄/);
+  });
+
+  it("a last line without a newline counts as a line at the cap", () => {
+    const over = "x\n".repeat(DIFF_MAX_LINES) + "tail";
+    expect(diffContent({ left: text("x\n"), right: text(over) }).kind).toBe("message");
+  });
+});
+
+describe("layout memory — a fresh app start reads the saved choice", () => {
+  it("the store starts from the saved layout, and anything else is one column", async () => {
+    localStorage.setItem("diffLayout", "split");
+    vi.resetModules();
+    const fresh = await import("../../state/store");
+    expect(fresh.useAppStore.getState().diffLayout).toBe("split");
+
+    localStorage.setItem("diffLayout", "garbage");
+    vi.resetModules();
+    const again = await import("../../state/store");
+    expect(again.useAppStore.getState().diffLayout).toBe("unified");
+
+    localStorage.removeItem("diffLayout");
+    vi.resetModules();
+    const none = await import("../../state/store");
+    expect(none.useAppStore.getState().diffLayout).toBe("unified");
+  });
+});
+
+describe("late answers never paint over the current file", () => {
+  const C = "c".repeat(40);
+  const list = {
+    left: { kind: "commit", hash: "p".repeat(40) },
+    right: { kind: "commit", hash: C },
+    base_ref: null,
+    files: [
+      { path: "a.ts", old_path: null, status: "M" },
+      { path: "b.ts", old_path: null, status: "M" },
+    ],
+  };
+
+  it("commit file view: A's slow answer arriving after switching to B is dropped", async () => {
+    const slowA = deferred<unknown>();
+    invoke.mockImplementation(async (cmd: string, args: { path?: string }) => {
+      if (cmd === "git_compare_files") return list;
+      if (cmd === "git_compare_file" && args.path === "a.ts") return slowA.promise;
+      if (cmd === "git_compare_file" && args.path === "b.ts") return { left: text("b0\n"), right: text("B-NEW\n") };
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await render(<CommitFileView root="/r" commit={C} path="a.ts" onClose={() => {}} />);
+    expect(msg()).toBe("불러오는 중…");
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    expect(shownDoc()).toBe("B-NEW\n");
+    await act(async () => slowA.resolve({ left: text("a0\n"), right: text("A-OLD\n") }));
+    await flush();
+    expect(shownDoc()).toBe("B-NEW\n");
+  });
+
+  it("commit file view: A's slow FAILURE after switching to B does not show an error on B", async () => {
+    const slowA = deferred<unknown>();
+    invoke.mockImplementation(async (cmd: string, args: { path?: string }) => {
+      if (cmd === "git_compare_files") return list;
+      if (cmd === "git_compare_file" && args.path === "a.ts") return slowA.promise;
+      if (cmd === "git_compare_file") return { left: text("b0\n"), right: text("B-NEW\n") };
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await render(<CommitFileView root="/r" commit={C} path="a.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await act(async () => slowA.reject("A 실패"));
+    await flush();
+    expect(host.querySelector("[role=alert]")).toBeNull();
+    expect(shownDoc()).toBe("B-NEW\n");
+  });
+
+  it("git panel diff: switching file while the first answer is pending shows only the second", async () => {
+    const slowA = deferred<unknown>();
+    invoke.mockImplementation(async (cmd: string, args: { path?: string }) => {
+      if (cmd === "git_compare_file" && args.path === "a.ts") return slowA.promise;
+      if (cmd === "git_compare_file") return { left: text("b0\n"), right: text("B-NEW\n") };
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await render(<DiffPanel {...panel({ cwd: "/r", path: "a.ts", staged: false })} />);
+    await render(<DiffPanel {...panel({ cwd: "/r", path: "b.ts", staged: false })} />);
+    expect(shownDoc()).toBe("B-NEW\n");
+    await act(async () => slowA.resolve({ left: text("a0\n"), right: text("A-OLD\n") }));
+    await flush();
+    expect(shownDoc()).toBe("B-NEW\n");
+  });
+
+  it("git panel diff: an answer started before ↻ that arrives after it is dropped", async () => {
+    const first = deferred<unknown>();
+    let n = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== "git_compare_file") throw new Error(`unexpected ${cmd}`);
+      n++;
+      return n === 1 ? first.promise : { left: text("0\n"), right: text("FRESH\n") };
+    });
+    await render(<DiffPanel {...panel({ cwd: "/r", path: "a.ts", staged: false })} />);
+    await act(async () => button("새로고침").click());
+    await flush();
+    expect(shownDoc()).toBe("FRESH\n");
+    await act(async () => first.resolve({ left: text("0\n"), right: text("STALE\n") }));
+    await flush();
+    expect(shownDoc()).toBe("FRESH\n");
+  });
+});
+
+describe("commit file view — a failure is shown and retry really asks again", () => {
+  const C = "c".repeat(40);
+  const list = {
+    left: { kind: "commit", hash: "p".repeat(40) },
+    right: { kind: "commit", hash: C },
+    base_ref: null,
+    files: [{ path: "b.ts", old_path: null, status: "M" }],
+  };
+
+  it("a failed list fetch is an error with retry (not an empty diff); retry lists again and draws", async () => {
+    let listCalls = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "git_compare_files") {
+        listCalls++;
+        if (listCalls === 1) throw "커밋을 찾을 수 없습니다";
+        return list;
+      }
+      if (cmd === "git_compare_file") return { left: text("1\n"), right: text("RETRIED\n") };
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("커밋을 찾을 수 없습니다");
+    expect(host.querySelector(".cm-editor")).toBeNull();
+    await act(async () => button("다시 시도").click());
+    await flush();
+    expect(listCalls).toBe(2);
+    expect(host.querySelector("[role=alert]")).toBeNull();
+    expect(shownDoc()).toBe("RETRIED\n");
+  });
+
+  it("git panel diff: 다시 시도 (not only ↻) asks the backend again", async () => {
+    let n = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== "git_compare_file") throw new Error(`unexpected ${cmd}`);
+      n++;
+      if (n === 1) throw "읽기 실패";
+      return { left: text("1\n"), right: text("OK\n") };
+    });
+    await render(<DiffPanel {...panel({ cwd: "/r", path: "a.ts", staged: false })} />);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("읽기 실패");
+    await act(async () => button("다시 시도").click());
+    await flush();
+    expect(n).toBe(2);
+    expect(shownDoc()).toBe("OK\n");
+  });
+});
+
+describe("commit file view — behaviour kept from before (spec §2)", () => {
+  const C = "c".repeat(40);
+  const list = {
+    left: { kind: "commit", hash: "p".repeat(40) },
+    right: { kind: "commit", hash: C },
+    base_ref: null,
+    files: [{ path: "b.ts", old_path: null, status: "M" }],
+  };
+  const keydown = async (el: Element, init: KeyboardEventInit) =>
+    act(async () => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+    });
+
+  it("Ctrl+← hands focus back to the commit-files sidebar and does not close", async () => {
+    answer({ git_compare_files: list, git_compare_file: { left: text("1\n"), right: text("2\n") } });
+    const sidebar = document.createElement("div");
+    sidebar.className = "commit-files";
+    sidebar.tabIndex = 0;
+    document.body.appendChild(sidebar);
+    try {
+      const onClose = vi.fn();
+      await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={onClose} />);
+      const view = host.querySelector(".commit-file-view") as HTMLElement;
+      view.focus();
+      await keydown(view, { key: "ArrowLeft", ctrlKey: true });
+      expect(document.activeElement).toBe(sidebar);
+      expect(onClose).not.toHaveBeenCalled();
+      // A plain ← is not the hand-back.
+      view.focus();
+      await keydown(view, { key: "ArrowLeft" });
+      expect(document.activeElement).toBe(view);
+    } finally {
+      sidebar.remove();
+    }
+  });
+
+  it("Esc closes from the diff mode too, and the ✕ closes", async () => {
+    answer({ git_compare_files: list, git_compare_file: { left: text("1\n"), right: text("2\n") } });
+    const onClose = vi.fn();
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={onClose} />);
+    await keydown(host.querySelector(".commit-file-view")!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => (host.querySelector(".commit-file-view-x") as HTMLElement).click());
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts in diff mode; 원본 → diff goes back to the line diff", async () => {
+    answer({
+      git_compare_files: list,
+      git_compare_file: { left: text("1\n"), right: text("DIFF-RIGHT\n") },
+      git_commit_file_content: "full text",
+    });
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    expect(calls("git_commit_file_content")).toHaveLength(0); // the diff, not the content, first
+    expect(shownDoc()).toBe("DIFF-RIGHT\n");
+    await act(async () => button("원본").click());
+    await flush();
+    expect(host.querySelector(".cm-editor")).toBeNull();
+    await act(async () => button("diff").click());
+    await flush();
+    expect(host.querySelector(".commit-file-raw")).toBeNull();
+    expect(shownDoc()).toBe("DIFF-RIGHT\n");
+  });
+
+  it("a failed 원본 fetch says why instead of a blank body", async () => {
+    answer({
+      git_compare_files: list,
+      git_compare_file: { left: text("1\n"), right: text("2\n") },
+      git_commit_file_content: new Error("경로가 이 커밋에 없습니다"),
+    });
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await act(async () => button("원본").click());
+    await flush();
+    expect(host.querySelector(".commit-file-view-body")?.textContent).toContain("경로가 이 커밋에 없습니다");
+  });
+
+  it("a markdown file's 원본 renders as HTML and toggles to raw text", async () => {
+    answer({
+      git_compare_files: { ...list, files: [{ path: "r.md", old_path: null, status: "M" }] },
+      git_compare_file: { left: text("1\n"), right: text("2\n") },
+      git_commit_file_content: "# Title\n",
+    });
+    await render(<CommitFileView root="/r" commit={C} path="r.md" onClose={() => {}} />);
+    await act(async () => button("원본").click());
+    await flush();
+    expect(host.querySelector(".commit-file-md h1")?.textContent).toBe("Title");
+    await act(async () => button("txt").click());
+    expect(host.querySelector(".commit-file-raw")?.textContent).toBe("# Title\n");
+  });
+
+  it("a different commit lists again (the list is cached per commit, not forever)", async () => {
+    const D = "d".repeat(40);
+    invoke.mockImplementation(async (cmd: string, args: { target?: { hash: string } }) => {
+      if (cmd === "git_compare_files")
+        return { ...list, right: { kind: "commit", hash: args.target!.hash } };
+      if (cmd === "git_compare_file") return { left: text("1\n"), right: text("2\n") };
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={D} path="b.ts" onClose={() => {}} />);
+    expect(calls("git_compare_files")).toEqual([
+      { cwd: "/r", target: { kind: "commit", hash: C } },
+      { cwd: "/r", target: { kind: "commit", hash: D } },
+    ]);
+    expect(calls("git_compare_file")[1]).toMatchObject({ right: { kind: "commit", hash: D } });
+  });
+});
