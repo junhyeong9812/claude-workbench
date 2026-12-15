@@ -14,10 +14,14 @@ export type DiffContent =
       kind: "draw";
       left: string;
       right: string;
-      /** One side does not exist — compared against an empty side. */
-      note: "새 파일" | "삭제된 파일" | null;
+      /** One side does not exist — compared against an empty side; or line
+       * endings changed too (the editor normalizes them, so it cannot show it). */
+      note: "새 파일" | "삭제된 파일" | typeof EOL_NOTE | null;
     }
   | { kind: "message"; text: string };
+
+const EOL_NOTE = "줄 끝(CRLF/LF)도 바뀌었습니다";
+const lf = (s: string) => s.replace(/\r\n/g, "\n");
 
 const fmtSize = (n: number): string =>
   n < 1024 ? `${n}B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`;
@@ -53,9 +57,20 @@ export function diffContent(pair: ComparePair): DiffContent {
     return { kind: "message", text: "양쪽 어디에도 파일이 없습니다" };
   const l = left.kind === "text" ? left.text : "";
   const r = right.kind === "text" ? right.text : "";
-  const note = left.kind === "absent" ? "새 파일" : right.kind === "absent" ? "삭제된 파일" : null;
-  if (note && l === "" && r === "") return { kind: "message", text: `${note} — 내용이 비어 있습니다` };
-  if (!note && l === r) return { kind: "message", text: "변경 없음 — 두 쪽 내용이 같습니다" };
+  const absentNote = left.kind === "absent" ? "새 파일" : right.kind === "absent" ? "삭제된 파일" : null;
+  if (absentNote && l === "" && r === "")
+    return { kind: "message", text: `${absentNote} — 내용이 비어 있습니다` };
+  if (!absentNote && l === r) return { kind: "message", text: "변경 없음 — 두 쪽 내용이 같습니다" };
+  // The editor reads \r\n and \n alike, so an ending-only change would draw as
+  // "nothing changed" while git lists the file as modified — say it instead.
+  if (!absentNote && lf(l) === lf(r))
+    return { kind: "message", text: "줄 끝(CRLF/LF)만 다릅니다 — 내용은 같습니다" };
+  // 단순화: an ending change is noticed when one side has CRLF and the other has
+  // none; a mixed-ending file whose endings change only on some lines is not
+  // flagged (those lines draw as unchanged). Fix by comparing endings per
+  // aligned line if mixed-ending files show up in review.
+  const note =
+    absentNote ?? (l.includes("\r\n") !== r.includes("\r\n") ? EOL_NOTE : null);
   const nl = lineCount(l);
   const nr = lineCount(r);
   if (nl > DIFF_MAX_LINES || nr > DIFF_MAX_LINES)

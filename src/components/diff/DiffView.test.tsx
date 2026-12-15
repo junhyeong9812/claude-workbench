@@ -107,6 +107,20 @@ describe("diffContent — never an empty diff in place of something it could not
     });
   });
 
+  it("sides that differ only in line endings say so (the editor would draw no change)", () => {
+    const c = diffContent({ left: text("a\r\nb\r\n"), right: text("a\nb\n") });
+    expect(c).toEqual({ kind: "message", text: "줄 끝(CRLF/LF)만 다릅니다 — 내용은 같습니다" });
+    const back = diffContent({ left: text("a\nb"), right: text("a\r\nb") });
+    expect(back.kind === "message" && back.text).toContain("줄 끝(CRLF/LF)만 다릅니다");
+  });
+
+  it("a content change together with a line-ending change is drawn, noting the endings", () => {
+    const c = diffContent({ left: text("a\r\nb\r\n"), right: text("a\nB\n") });
+    expect(c).toMatchObject({ kind: "draw", note: "줄 끝(CRLF/LF)도 바뀌었습니다" });
+    // Same endings on both sides: no such note.
+    expect(diffContent({ left: text("a\r\nb\r\n"), right: text("a\r\nB\r\n") })).toMatchObject({ note: null });
+  });
+
   it("an empty new file says it is empty", () => {
     const c = diffContent({ left: ABSENT, right: text("") });
     expect(c).toEqual({ kind: "message", text: "새 파일 — 내용이 비어 있습니다" });
