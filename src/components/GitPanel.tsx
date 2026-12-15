@@ -667,7 +667,7 @@ export function GitPanel() {
               disabled={!commits[0]}
               title="최신 커밋의 변경 파일 보기"
               aria-label="최신 커밋의 변경 파일 보기"
-              onClick={() => cwd && commits[0] && openGitHistory(cwd, commits[0].hash)}
+              onClick={() => cwd && commits[0] && openGitHistory(cwd, commits[0].hash, surfaceId)}
             >
               📜
             </button>
@@ -899,7 +899,7 @@ export function GitPanel() {
                   key={c.hash}
                   className="git-commit-row-g git-clickable"
                   title={`${c.short} · ${c.author} · ${c.date}\n(클릭: 변경 파일 · 우클릭: 제어)`}
-                  onClick={() => cwd && openGitHistory(cwd, c.hash)}
+                  onClick={() => cwd && openGitHistory(cwd, c.hash, surfaceId)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     // Clamp so the menu can't open off-screen (codex).

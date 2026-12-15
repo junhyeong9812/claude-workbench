@@ -47,6 +47,9 @@ export function CommitFilesSidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const root = gitHistory?.root ?? "";
   const commit = gitHistory?.commit ?? "";
+  // The surface whose Git panel opened this history — both review buttons open
+  // there (a store value from before the field existed reads as primary).
+  const surfaceId = gitHistory?.surfaceId ?? "primary";
 
   // Load the commit's changed files; auto-open the top one into the file view, and
   // take focus so ↑/↓ work immediately. Keyed on the `gitHistory` *object* (a fresh
@@ -121,18 +124,21 @@ export function CommitFilesSidebar() {
     // it opens or activates (an old layout's commit-diff tab included), so the two
     // can never disagree. Close the history
     // overlay so the dockview panels are visible.
-    // P5 경계: 전역 CommitFilesSidebar(git-history 오버레이는 앱-전역 단일 인프라)
-    // → 리뷰 탭/Claude가 primary dock에 열린다. 표면-지역화는 P6.
+    // 사이드바 자체는 앱-전역 덮개지만, 요청은 이 히스토리를 연 표면(surfaceId)의
+    // dock 으로 보낸다 — 리뷰 탭과 세션이 그 표면에 나란히 열린다.
     const review = commitReview(root, commit);
-    requestDiff(review);
-    requestClaudeOpen({
-      project: root,
-      seed,
-      title: `리뷰 ${commit.slice(0, 8)}`,
-      referencePanelId: diffTabId(surfaceDock("primary"), review),
-      // 모델·강도는 마지막에 고른 설정을 상속한다 (옵션 UI는 주 표면 2곳에만).
-      ...spawnOptionFields(loadAgentOptions("claude")),
-    });
+    requestDiff(review, surfaceId);
+    requestClaudeOpen(
+      {
+        project: root,
+        seed,
+        title: `리뷰 ${commit.slice(0, 8)}`,
+        referencePanelId: diffTabId(surfaceDock(surfaceId), review),
+        // 모델·강도는 마지막에 고른 설정을 상속한다 (옵션 UI는 주 표면 2곳에만).
+        ...spawnOptionFields(loadAgentOptions("claude")),
+      },
+      surfaceId,
+    );
     closeGitHistory();
   };
 
@@ -150,8 +156,7 @@ export function CommitFilesSidebar() {
           className="commit-review-btn"
           title="이 커밋의 바뀐 파일을 리뷰 탭에서 이어 보기"
           onClick={() => {
-            // P5 경계: 이 사이드바는 앱-전역(표면 밖)이라 주 표면 dock 에 연다(🤖 리뷰와 같다).
-            requestDiff(commitReview(root, commit));
+            requestDiff(commitReview(root, commit), surfaceId);
             closeGitHistory();
           }}
         >

@@ -446,7 +446,13 @@ interface AppState {
   /** Git history viewer state: a commit selected in the Git panel, shown as a
    * SECOND sidebar listing that commit's changed files (next to the main sidebar),
    * or null (closed). Transient. */
-  gitHistory: { root: string; commit: string } | null;
+  gitHistory: {
+    root: string;
+    commit: string;
+    /** The surface whose Git panel opened it — the sidebar's review requests go
+     * to that surface's dock (spec §2 "요청한 표면"). */
+    surfaceId: SurfaceId;
+  } | null;
   /** A file opened from the commit-files sidebar, shown as a peek-style view over
    * the main area (file content at the commit + diff toggle), or null. Transient. */
   gitHistoryFile: { root: string; commit: string; path: string } | null;
@@ -730,7 +736,8 @@ interface AppState {
   /** Open/close the peek viewer on a file (null closes it). */
   setPeekFile: (path: string | null, line?: number) => void;
   /** Open the commit-files sidebar for a commit (closes any prior file view). */
-  openGitHistory: (root: string, commit: string) => void;
+  /** `surfaceId` = the requesting surface (default primary — an origin-less caller). */
+  openGitHistory: (root: string, commit: string, surfaceId?: SurfaceId) => void;
   /** Close the commit-files sidebar (and any open file view). */
   closeGitHistory: () => void;
   /** Open/close the peek-style file view for a file in the selected commit. */
@@ -1175,8 +1182,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setTreeCursor: (path) => set({ treeCursor: path }),
   setPeekFile: (path, line) => set({ peekFile: path, peekLine: line ?? null }),
-  openGitHistory: (root, commit) =>
-    set({ gitHistory: { root, commit }, gitHistoryFile: null }),
+  openGitHistory: (root, commit, surfaceId = "primary") =>
+    set({ gitHistory: { root, commit, surfaceId }, gitHistoryFile: null }),
   closeGitHistory: () => set({ gitHistory: null, gitHistoryFile: null }),
   openGitHistoryFile: (root, commit, path) =>
     set({ gitHistoryFile: { root, commit, path } }),

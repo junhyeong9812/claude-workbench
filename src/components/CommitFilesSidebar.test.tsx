@@ -31,7 +31,7 @@ beforeEach(() => {
     throw new Error(`unexpected ${cmd}`);
   });
   useAppStore.setState({
-    gitHistory: { root: "/r", commit: C },
+    gitHistory: { root: "/r", commit: C, surfaceId: "primary" },
     gitHistoryFile: null,
     diffRequest: { primary: null, secondary: null },
     claudeOpenRequest: { primary: null, secondary: null },
@@ -55,7 +55,7 @@ async function mount() {
 const button = (label: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
 
-describe("commit sidebar → review tab", () => {
+describe("commit sidebar → review tab (history opened from the primary surface)", () => {
   it("커밋 리뷰 asks for this commit's review tab and closes the history view", async () => {
     await mount();
     await act(async () => button("커밋 리뷰").click());
@@ -106,5 +106,44 @@ describe("N1 — 🤖 리뷰 beside a restored old commit-diff tab", () => {
     } finally {
       unregisterSurface("primary", api);
     }
+  });
+});
+
+describe("N3 — the sidebar sends its requests to the surface the history was opened from", () => {
+  it("opened from the secondary surface: 커밋 리뷰 goes to the secondary slot", async () => {
+    useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary" } });
+    await mount();
+    await act(async () => button("커밋 리뷰").click());
+    const s = useAppStore.getState();
+    expect(s.diffRequest.secondary).toMatchObject({ cwd: "/r", scope: { kind: "commit", hash: C } });
+    expect(s.diffRequest.primary).toBeNull();
+  });
+
+  it("opened from the secondary surface: 🤖 리뷰 opens tab and session there, beside that dock's tab", async () => {
+    const legacy = `diff:/r:${C}`;
+    const secondary = { getPanel: (id: string) => (id === legacy ? { id } : undefined) } as unknown as DockviewApi;
+    const primary = { getPanel: () => undefined } as unknown as DockviewApi;
+    registerSurface("secondary", secondary);
+    registerSurface("primary", primary);
+    try {
+      useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary" } });
+      await mount();
+      await act(async () => button("🤖 리뷰").click());
+      const s = useAppStore.getState();
+      expect(s.diffRequest.secondary).toMatchObject({ scope: { kind: "commit", hash: C } });
+      expect(s.claudeOpenRequest.secondary?.referencePanelId).toBe(legacy);
+      expect(s.diffRequest.primary).toBeNull();
+      expect(s.claudeOpenRequest.primary).toBeNull();
+    } finally {
+      unregisterSurface("secondary", secondary);
+      unregisterSurface("primary", primary);
+    }
+  });
+
+  it("the store keeps the origin surface given to openGitHistory, primary when none is given", () => {
+    useAppStore.getState().openGitHistory("/r", C, "secondary");
+    expect(useAppStore.getState().gitHistory).toEqual({ root: "/r", commit: C, surfaceId: "secondary" });
+    useAppStore.getState().openGitHistory("/r", C);
+    expect(useAppStore.getState().gitHistory).toEqual({ root: "/r", commit: C, surfaceId: "primary" });
   });
 });

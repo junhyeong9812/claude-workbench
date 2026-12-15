@@ -161,3 +161,11 @@ describe("Git panel review entry points → a review request on this panel's sur
     expect(host.querySelector(".git-ctx-menu")).toBeNull();
   });
 });
+
+describe("N3 — the commit history remembers which surface opened it", () => {
+  it("clicking a commit row in the secondary surface's Git panel records 'secondary'", async () => {
+    await mount();
+    await act(async () => host.querySelector<HTMLElement>(".git-commit-row-g")!.click());
+    expect(useAppStore.getState().gitHistory).toMatchObject({ commit: "a".repeat(40), surfaceId: "secondary" });
+  });
+});
