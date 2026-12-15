@@ -46,6 +46,76 @@ fn align_ime_module() {
     }
 }
 
+/// Open `target` with the desktop's default handler (browser, viewer).
+/// `open` on macOS, `xdg-open` elsewhere.
+pub(crate) fn system_open(target: &std::path::Path) -> std::io::Result<()> {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(target).spawn().map(|_| ())
+}
+
+/// On macOS, adopt the user's login-shell `PATH` before anything is spawned.
+///
+/// Why: an app launched from Finder/Dock gets launchd's bare
+/// `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex` and `node`
+/// (typically under `~/.local/bin`, `/opt/homebrew/bin`, nvm, …) are not found
+/// and every session spawn fails. The README's Linux answer is a `bash -lc`
+/// launcher; on macOS we ask the user's shell once (`-ilc`, so both
+/// `.zprofile` and `.zshrc` run) and copy its `PATH` into our own env, which
+/// every child inherits. Markers fence the value from anything the rc files
+/// print. On any failure or timeout the inherited `PATH` is kept.
+#[cfg(target_os = "macos")]
+fn import_login_shell_path() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const START: &str = "__CWB_PATH_START__";
+    const END: &str = "__CWB_PATH_END__";
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let script = format!("printf '%s%s%s' '{START}' \"$PATH\" '{END}'");
+    let Ok(mut child) = Command::new(&shell)
+        .args(["-ilc", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    // A broken rc file must not hang app start: give the shell 3 s.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+    let mut out = String::new();
+    if child.stdout.take().map(|mut s| s.read_to_string(&mut out)).is_none() {
+        return;
+    }
+    if let Some(path) = extract_marked(&out, START, END) {
+        if !path.is_empty() {
+            std::env::set_var("PATH", path);
+        }
+    }
+}
+
+/// The text between the last `start` marker and the `end` that follows it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn extract_marked<'a>(out: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let from = out.rfind(start)? + start.len();
+    let len = out[from..].find(end)?;
+    Some(&out[from..from + len])
+}
+
 /// Strip the Claude Code "nested session" environment markers so that every
 /// `claude` we spawn in a PTY runs as a **fresh top-level session** — writing its
 /// own `~/.claude/projects/<slug>/<uuid>.jsonl` transcript that the timeline tail
@@ -87,6 +157,8 @@ pub fn run() {
     // xterm/onData layer in ClaudeTermPanel, not here.
     #[cfg(target_os = "linux")]
     align_ime_module();
+    #[cfg(target_os = "macos")]
+    import_login_shell_path();
     strip_nested_claude_env();
 
     register(
@@ -330,5 +402,28 @@ fn run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_marked;
+
+    #[test]
+    fn extract_marked_ignores_rc_noise_around_the_value() {
+        let out = "motd line\n__S__/a/bin:/usr/bin__E__trailing";
+        assert_eq!(extract_marked(out, "__S__", "__E__"), Some("/a/bin:/usr/bin"));
+    }
+
+    #[test]
+    fn extract_marked_takes_the_last_start_marker() {
+        let out = "__S__stale__E__ then __S__/real__E__";
+        assert_eq!(extract_marked(out, "__S__", "__E__"), Some("/real"));
+    }
+
+    #[test]
+    fn extract_marked_is_none_without_both_markers() {
+        assert_eq!(extract_marked("no markers", "__S__", "__E__"), None);
+        assert_eq!(extract_marked("__S__/open-ended", "__S__", "__E__"), None);
     }
 }

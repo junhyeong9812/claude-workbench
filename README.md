@@ -221,6 +221,15 @@ npm run tauri build -- --no-bundle
 #   → target/release/claude-workbench
 ```
 
+### macOS (Apple Silicon)
+```bash
+npm run tauri build -- --bundles app
+#   → target/release/bundle/macos/claude-workbench.app  (Finder로 /Applications 등에 옮겨 실행)
+```
+- Finder/Dock에서 연 앱은 launchd의 빈약한 PATH를 받으므로, 시작할 때 로그인 셸(`$SHELL -ilc`)의 PATH를 한 번 읽어 `claude`/`codex`/`node`를 찾는다(3초 넘으면 건너뜀). 별도 런처가 필요 없다.
+- SSH 비밀번호·키 암호는 macOS 키체인에 저장된다(keyring `apple-native`).
+- 아직 Linux 전용: 앱 밖에서 띄운 `claude` 세션의 실행 여부 판별(`/proc` 기반)은 macOS에서 "확인 불가"로 남는다 — 안전 쪽(차단)으로 떨어질 뿐 오동작은 아니다.
+
 ### 바탕화면 런처(Linux)
 릴리스 바이너리를 안정 위치로 복사하고 `.desktop`을 만들면 더블클릭으로 실행됩니다.
 GUI 런처는 PATH가 빈약하므로 `bash -lc`로 감싸 `claude`/`git`을 인식시킵니다:

@@ -475,11 +475,7 @@ pub fn archive_open_path(app: AppHandle, path: String) -> Result<(), AppError> {
             ContainErr::Outside => "아카이브 밖 경로는 열 수 없습니다",
         })
     })?;
-    std::process::Command::new("xdg-open")
-        .arg(&target)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| AppError::new("시스템 뷰어를 열 수 없습니다"))
+    crate::system_open(&target).map_err(|_| AppError::new("시스템 뷰어를 열 수 없습니다"))
 }
 
 
