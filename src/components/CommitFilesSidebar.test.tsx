@@ -154,5 +154,9 @@ describe("N4 — a history opened before the repository root was known cannot st
     await mount();
     expect(button("커밋 리뷰").disabled).toBe(true);
     expect(button("🤖 리뷰").disabled).toBe(true);
+    for (const b of [button("커밋 리뷰"), button("🤖 리뷰")]) {
+      expect(b.title).toMatch(/저장소 루트/);
+      expect(b.title).toMatch(/모르/);
+    }
   });
 });

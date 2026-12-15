@@ -202,6 +202,10 @@ describe("N4 — review ids carry the repository root, not the project folder", 
     useAppStore.setState({ diffRequest: { primary: null, secondary: null } });
     expect(byLabel("변경 전체 리뷰").disabled).toBe(true);
     expect(byLabel("기준 브랜치 대비 리뷰").disabled).toBe(true);
+    for (const label of ["변경 전체 리뷰", "기준 브랜치 대비 리뷰"]) {
+      expect(byLabel(label).title).toMatch(/저장소 루트/);
+      expect(byLabel(label).title).toMatch(/모르|모릅/);
+    }
     await act(async () => byLabel("변경 전체 리뷰").click());
     expect(useAppStore.getState().diffRequest.secondary).toBeNull();
     const row = host.querySelector<HTMLElement>(".git-commit-row-g")!;
@@ -209,6 +213,7 @@ describe("N4 — review ids carry the repository root, not the project folder", 
       row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
     });
     expect(byLabel("커밋 리뷰").disabled).toBe(true);
+    expect(byLabel("커밋 리뷰").title).toMatch(/저장소 루트/);
     // The history itself still opens (it reads by the folder), marked as not at the repo root.
     await act(async () => row.click());
     expect(useAppStore.getState().gitHistory).toMatchObject({ root: "/r/sub", rootIsRepo: false });
