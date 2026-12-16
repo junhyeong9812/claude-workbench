@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { invoke } from "@tauri-apps/api/core";
 import type { IDockviewPanelProps } from "dockview-react";
 import { DiffView } from "./DiffView";
-import { compareFile, compareFiles, useComparePair, type CompareFile, type CompareList } from "./compare";
+import {
+  compareFile,
+  compareFiles,
+  useComparePair,
+  type CompareFile,
+  type CompareList,
+  type ComparePair,
+} from "./compare";
 import { shouldAutoFetch, useAutoFetch, type Fetched } from "../../state/autoFetch";
 import { onRerequest } from "../../state/diffPanels";
 import {
@@ -15,6 +22,21 @@ import {
   type ReviewScope,
 } from "../../state/reviewScope";
 import { changePair, loadChangeItems, timelineChanges, type TimelineChange } from "./timelineChanges";
+import { changeReference, type DiffSelection, type ReferenceSource } from "./changeReference";
+import {
+  askTarget,
+  cancelFill,
+  startFill,
+  useAskNotes,
+  watchFill,
+  type AskSession,
+  type DockPanelLike,
+} from "./askSession";
+import { findSessionPanel, surfaceDock } from "../../state/surfaceRegistry";
+import type { SurfaceId } from "../../state/surfaceContext";
+import { rememberArea } from "../../state/panelFocus";
+import { labelOfSession } from "../../state/claudeStatus";
+import { useAppStore } from "../../state/store";
 
 /**
  * One answer for a scope. A git scope: its changed files (both sides pinned) +
@@ -279,6 +301,89 @@ export function ReviewView({
     if (bodyKey && shouldAutoFetch(bodies.get(bodyKey))) fetchBody();
   }, [bodies, bodyKey, bodyEntry, fetchBody]);
 
+  // ---- 이 변경에 대해 묻기 (T05) ------------------------------------------
+  // The user's selection in the shown diff, tagged with the row it was made in
+  // (a selection never carries over to another row).
+  const [selection, setSelection] = useState<{ key: string; sel: DiffSelection } | null>(null);
+  const onSelection = (sel: DiffSelection | null) =>
+    setSelection(sel && currentKey ? { key: currentKey, sel } : null);
+  const shownSelection = selection && selection.key === currentKey ? selection.sel : null;
+  /** The shown git file's two sides, as last loaded (read when asking). */
+  const gitPairRef = useRef<{ path: string; pair: ComparePair | null } | null>(null);
+  const note = useAskNotes((s) => s.notes[key]);
+  const setNote = useAskNotes((s) => s.set);
+
+  /** The reference to the shown change (and selection), or null when nothing is shown. */
+  const reference = (): string | null => {
+    let src: ReferenceSource | null = null;
+    if (value?.kind === "git" && files?.[idx] && !isTimelineScope(scope)) {
+      const file = files[idx];
+      const shown = gitPairRef.current;
+      src = {
+        kind: "git",
+        root: cwd,
+        scope,
+        list: value.list,
+        file,
+        branch: value.branch,
+        pair: shown && shown.path === file.path ? shown.pair : null,
+      };
+    } else if (currentChange && isTimelineScope(scope)) {
+      const budget = value?.kind === "timeline" ? value.budget : 0;
+      const body = timelineBody(currentChange, bodyEntry, scope.kind === "turn", budget);
+      src = { kind: "timeline", scope, edit: currentChange, body };
+    }
+    return src ? changeReference(src, shownSelection) : null;
+  };
+
+  /** This tab's surface (its dock holds this panel), and the panels there. */
+  const mySurface = (): { id: SurfaceId; panels: DockPanelLike[] } => {
+    const panelId = (panelApi as { id?: string } | undefined)?.id;
+    const docks = (["primary", "secondary"] as const).map((id) => ({ id, dock: surfaceDock(id) }));
+    const mine = docks.find((d) => panelId && d.dock?.getPanel(panelId));
+    // Not found (an old tab, a test): every dock of this window.
+    const from = mine ? [mine] : docks;
+    return { id: mine?.id ?? "primary", panels: from.flatMap((d) => (d.dock?.panels ?? []) as DockPanelLike[]) };
+  };
+
+  const ask = (chosen?: AskSession) => {
+    const text = reference();
+    if (!text) return;
+    const target = chosen
+      ? { kind: "session" as const, session: chosen }
+      : askTarget(cwd, scope, { sessionPanel: findSessionPanel, surfacePanels: mySurface().panels });
+    if (target.kind !== "session") {
+      setNote(key, target);
+      return;
+    }
+    const s = target.session;
+    const started = startFill(s.uuid, text);
+    if (!started.ok) {
+      setNote(key, { kind: "failed", text: started.reason });
+      return;
+    }
+    setNote(key, { kind: "pending", id: started.id, label: s.label });
+    watchFill(key, started.id, s.label);
+    // Focus lands in the terminal when the tab activates (its restore reads this),
+    // then the tab is brought forward — on whichever surface holds it.
+    rememberArea(s.panelId, "term");
+    useAppStore.getState().requestFocusSession(s.uuid);
+  };
+
+  /** "이어서 열기": resume the change's session in this surface's dock (the archive's path). */
+  const resume = (uuid: string) => {
+    useAppStore
+      .getState()
+      .requestSessionResume(
+        { uuid, project: cwd, title: labelOfSession(uuid) ?? `세션 ${uuid.slice(0, 8)}` },
+        mySurface().id,
+      );
+    setNote(key, {
+      kind: "info",
+      text: "세션을 여는 중입니다 — 열리면 \"묻기\"를 다시 눌러 주세요(자동으로 채우지 않습니다).",
+    });
+  };
+
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     // jsdom has no scrollIntoView — the guard keeps tests honest, not the app.
@@ -337,7 +442,15 @@ export function ReviewView({
         </div>
         <div className="diff-review-view" data-change-id={currentChange?.changeId}>
           {value.kind === "git" && files?.[idx] && (
-            <ReviewFileDiff cwd={cwd} list={value.list} file={files[idx]} />
+            <ReviewFileDiff
+              cwd={cwd}
+              list={value.list}
+              file={files[idx]}
+              onSelection={onSelection}
+              onPair={(pair) => {
+                gitPairRef.current = { path: files[idx].path, pair };
+              }}
+            />
           )}
           {currentChange && (
             <ChangeDiff
@@ -346,6 +459,7 @@ export function ReviewView({
               readsBodies={scope.kind === "turn"}
               budget={value.kind === "timeline" ? value.budget : 0}
               onRefresh={currentChange.deferred && bodyKey ? fetchBody : fetchList}
+              onSelection={onSelection}
             />
           )}
         </div>
@@ -393,6 +507,20 @@ export function ReviewView({
             </button>
           </>
         )}
+        {keys.length > 0 && (
+          <button
+            className="git-btn"
+            title={
+              "이 변경을 가리키는 참조(변경 id · 파일:줄 · 바뀐 내용 발췌)를 세션 입력창에 채웁니다 — " +
+              "보내지는 않습니다. 질문을 덧붙여 직접 보내세요." +
+              (shownSelection ? " 선택한 줄만 가리킵니다." : " 줄을 선택하면 그 줄만 가리킵니다.")
+            }
+            disabled={note?.kind === "pending"}
+            onClick={() => ask()}
+          >
+            {shownSelection ? "선택한 줄에 대해 묻기" : "이 변경에 대해 묻기"}
+          </button>
+        )}
         <button
           className="git-btn"
           title="목록 새로고침"
@@ -413,6 +541,14 @@ export function ReviewView({
             <span className="diff-review-err">{unattributedNote(value.unattributed)}</span>
           )}
         </div>
+      )}
+      {note && (
+        <AskNoteLine
+          note={note}
+          onChoose={ask}
+          onResume={resume}
+          onDismiss={() => (note.kind === "pending" ? cancelFill(key, note.id) : setNote(key, null))}
+        />
       )}
       {/* A refresh that failed keeps the list it had and says why. */}
       {value && got.error && (
@@ -540,6 +676,7 @@ function ChangeDiff({
   readsBodies,
   budget,
   onRefresh,
+  onSelection,
 }: {
   change: TimelineChange;
   body: Fetched<TimelineChange[]> | null;
@@ -547,6 +684,7 @@ function ChangeDiff({
   readsBodies: boolean;
   budget: number;
   onRefresh: () => void;
+  onSelection: (sel: DiffSelection | null) => void;
 }) {
   const view = change.deferred ? deferredView(change, body, readsBodies) : null;
   const shown = view ? (view.kind === "ready" ? (view.change as TimelineChange) : null) : change;
@@ -568,6 +706,7 @@ function ChangeDiff({
       error={view?.kind === "failed" ? view.error : null}
       onRefresh={onRefresh}
       absentLeftNote={NO_PRIOR_TEXT}
+      onSelection={onSelection}
       title={
         <>
           {change.tool} {change.path}
@@ -582,19 +721,38 @@ function ChangeDiff({
  * only with the address (pinned sides, path, old path), and `useComparePair`
  * keeps just the newest answer — fast ↑/↓ never paints an earlier file.
  */
-function ReviewFileDiff({ cwd, list, file }: { cwd: string; list: CompareList; file: CompareFile }) {
+function ReviewFileDiff({
+  cwd,
+  list,
+  file,
+  onSelection,
+  onPair,
+}: {
+  cwd: string;
+  list: CompareList;
+  file: CompareFile;
+  onSelection: (sel: DiffSelection | null) => void;
+  /** Told the shown sides whenever they change (null while loading or failed). */
+  onPair: (pair: ComparePair | null) => void;
+}) {
   const { path, old_path } = file;
   const load = useCallback(
     () => compareFile(cwd, list.left, list.right, path, old_path),
     [cwd, list, path, old_path],
   );
   const { pair, error, reload } = useComparePair(load);
+  const onPairRef = useRef(onPair);
+  onPairRef.current = onPair;
+  useEffect(() => {
+    onPairRef.current(pair);
+  }, [pair]);
   return (
     <DiffView
       path={path}
       pair={pair}
       error={error}
       onRefresh={reload}
+      onSelection={onSelection}
       title={
         <>
           <span className={`cfs-${file.status}`}>{file.status}</span> {old_path ? `${old_path} → ${path}` : path}
@@ -602,4 +760,113 @@ function ReviewFileDiff({ cwd, list, file }: { cwd: string; list: CompareList; f
       }
     />
   );
+}
+
+/**
+ * The body a reference to a timeline row excerpts: the row's own strings, the
+ * body read for a deferred row — or, when there is none to excerpt, why (the
+ * reference then names the change by address only). Pure.
+ */
+export function timelineBody(
+  change: TimelineChange,
+  body: Fetched<TimelineChange[]> | null,
+  readsBodies: boolean,
+  budget: number,
+): Extract<ReferenceSource, { kind: "timeline" }>["body"] {
+  if (!change.deferred) return { oldText: change.oldText, newText: change.newText };
+  const view = deferredView(change, body, readsBodies);
+  switch (view.kind) {
+    case "ready": {
+      const got = view.change as TimelineChange;
+      return { oldText: got.oldText, newText: got.newText };
+    }
+    case "loading":
+      return { missing: "큰 수정이라 본문을 아직 불러오지 않았습니다 — 불러온 뒤 다시 누르면 발췌가 붙습니다" };
+    case "failed":
+      return { missing: `본문을 불러오지 못했습니다 (${view.error})` };
+    case "tooBig":
+      return {
+        missing: `본문이 너무 커서 불러오지 않습니다 — ${view.bytes != null ? fmtMB(view.bytes) : "크기 모름"} (상한 ${fmtMB(budget)})`,
+      };
+    case "missing":
+      return { missing: "다시 읽은 기록에서 이 조각을 찾지 못했습니다" };
+  }
+}
+
+/** What the last "묻기" of this tab came to — said, never left silent. */
+function AskNoteLine({
+  note,
+  onChoose,
+  onResume,
+  onDismiss,
+}: {
+  note: NonNullable<ReturnType<typeof useAskNotes.getState>["notes"][string]>;
+  onChoose: (s: AskSession) => void;
+  onResume: (uuid: string) => void;
+  onDismiss: () => void;
+}) {
+  const close = (label = "닫기") => (
+    <button className="git-btn" onClick={onDismiss}>
+      {label}
+    </button>
+  );
+  switch (note.kind) {
+    case "pending":
+      return (
+        <div className="diff-review-msg" role="status">
+          ‘{note.label}’ 세션 입력창에 채우는 중… — 세션 탭이 열리고 이 창이 입력 권한을 가지면 들어갑니다
+          {close("취소")}
+        </div>
+      );
+    case "filled":
+      return (
+        <div className="diff-review-msg" role="status">
+          ‘{note.label}’ 세션 입력창에 참조를 채웠습니다 — 보내지 않았습니다. 질문을 덧붙여 직접 보내세요
+          {close()}
+        </div>
+      );
+    case "failed":
+      return (
+        <div className="diff-review-msg diff-review-err" role="alert">
+          {note.text}
+          {close()}
+        </div>
+      );
+    case "info":
+      return (
+        <div className="diff-review-msg" role="status">
+          {note.text}
+          {close()}
+        </div>
+      );
+    case "choose":
+      return (
+        <div className="diff-review-msg" role="group" aria-label="채울 세션 고르기">
+          이 저장소에 열린 Claude 세션이 {note.sessions.length}개입니다 — 어느 세션에 채울까요?
+          {note.sessions.map((s) => (
+            <button key={s.uuid} className="git-btn" title={s.uuid} onClick={() => onChoose(s)}>
+              {s.label}
+            </button>
+          ))}
+          {close("취소")}
+        </div>
+      );
+    case "closed":
+      return (
+        <div className="diff-review-msg diff-review-err" role="alert">
+          이 변경을 만든 세션({note.uuid.slice(0, 8)})이 이 창에 열려 있지 않아 채우지 못했습니다
+          <button className="git-btn" onClick={() => onResume(note.uuid)}>
+            이어서 열기
+          </button>
+          {close()}
+        </div>
+      );
+    case "none":
+      return (
+        <div className="diff-review-msg diff-review-err" role="alert">
+          이 프로젝트에 열린 Claude 세션이 없습니다 — 채우지 못했습니다
+          {close()}
+        </div>
+      );
+  }
 }
