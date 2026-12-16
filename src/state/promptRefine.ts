@@ -951,6 +951,24 @@ export function bracketedPaste(text: string): string {
 }
 
 /**
+ * 주입 슬롯의 요청 하나가 PTY 로 무엇이 되는가 — 소비 패널(ClaudeTermPanel)의 분기.
+ *
+ * - `mode: "fill"` (프롬프트 정리 [적용] · 리뷰 탭 "묻기") — {@link bracketedPaste}
+ *   바이트 **한 번**. 제출 키 없음.
+ * - 그 밖(없음·`"submit"` — 시드·개발 모드 ✓확인) — 원문 그대로 패널의 제출 경로
+ *   (`submitSeed` → `submitBytes(text, "app")` 조각을 지연을 두고 따로 쓰기 + 제출
+ *   확인)로 간다. 지연과 확인이 패널에 묶여 있어 여기서는 어느 길인지만 정한다.
+ *
+ * effect 안에 인라인이던 분기를 꺼낸 것이라 테스트가 "fill 은 CR 을 쓰지 않는다"를
+ * 요청 단계가 아니라 쓰일 바이트에서 고정할 수 있다.
+ */
+export type InjectWrite = { kind: "fill"; bytes: string } | { kind: "submit"; text: string };
+
+export function injectWrite(req: { text: string; mode?: "submit" | "fill" }): InjectWrite {
+  return req.mode === "fill" ? { kind: "fill", bytes: bracketedPaste(req.text) } : { kind: "submit", text: req.text };
+}
+
+/**
  * 붙여넣기로 감쌀 때 본문에 실제로 가해지는 정리 — 종료 시퀀스 제거 + 개행 정규화.
  *
  * {@link bracketedPaste}에서 떼어낸 이유는 **제출 확인이 같은 전처리를 봐야**

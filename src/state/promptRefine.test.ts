@@ -8,6 +8,7 @@ import {
   extractLatestPromptBlock,
   extractPromptBlock,
   injectDeliveryDecision,
+  injectWrite,
   isRefineParams,
   REFINE_SUBMIT_CONFIRM_MS,
   SEED_READY_DELAY,
@@ -1312,6 +1313,37 @@ describe("[적용] 채우기 경로 무접촉 (회귀 고정)", () => {
     const body = "a\nb";
     expect(bracketedPaste(body)).not.toContain("\r");
     expect(submitBytes(body).join("")).toContain("\r");
+  });
+});
+
+// ---- 주입 슬롯의 요청 → PTY 에 쓰일 것 (ClaudeTermPanel 소비 effect 의 분기) ----
+
+describe("injectWrite — 요청의 mode 가 쓰일 바이트를 정한다", () => {
+  const ESC = "\x1b";
+  const req = (text: string, mode?: "fill" | "submit") => ({ id: "r", uuid: "u", text, ...(mode ? { mode } : {}) });
+
+  it('mode "fill" 은 한 번의 붙여넣기 바이트 — CR 이 없고 종료 표식으로 끝난다', () => {
+    const w = injectWrite(req("첫 줄\n둘째 줄\n", "fill"));
+    expect(w).toEqual({ kind: "fill", bytes: `${ESC}[200~첫 줄\n둘째 줄\n${ESC}[201~` });
+    if (w.kind !== "fill") throw new Error("not fill");
+    expect(w.bytes.includes("\r")).toBe(false);
+    expect(w.bytes.endsWith(`${ESC}[201~`)).toBe(true);
+    // 본문의 CR/CRLF 도 개행으로 바뀐다(제출 키가 되지 않는다).
+    const cr = injectWrite(req("a\rb\r\n", "fill"));
+    expect(cr.kind === "fill" && cr.bytes.includes("\r")).toBe(false);
+  });
+
+  it("mode 가 없거나 submit 이면 꺼내기 전과 같다 — 원문 그대로 제출 경로(submitSeed)로 가고, 그 바이트는 submitBytes(text, \"app\")", () => {
+    // 꺼내기 전: `req.mode === "fill" ? fillInput(req.text) : submitSeed(req.text)` — fill 이 아니면 전부 submitSeed(req.text).
+    for (const text of [fileReviewSeed("src/a.ts"), commitReviewSeed("abc1234", ["- a.rs (수정)"]), "끝 공백 \n"]) {
+      expect(injectWrite(req(text))).toEqual({ kind: "submit", text });
+      expect(injectWrite(req(text, "submit"))).toEqual({ kind: "submit", text });
+    }
+    // submitSeed → submitToSession(text, "app") → submitBytes(text, "app") 의 조각이 따로 쓰인다(이 바이트는 그대로).
+    const one = fileReviewSeed("src/a.ts");
+    expect(submitBytes(one, "app")).toEqual([`${one}\r`]);
+    const multi = commitReviewSeed("abc1234", ["- a.rs (수정)"]);
+    expect(submitBytes(multi, "app")).toEqual([`${ESC}[200~${multi.replace(/\s+$/, "")}${ESC}[201~`, "\r"]);
   });
 });
 

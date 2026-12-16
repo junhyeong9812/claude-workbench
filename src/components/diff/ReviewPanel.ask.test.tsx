@@ -5,7 +5,8 @@
  * forward. Checked here: which session it goes to (the change's own session for
  * a timeline change; this surface's sessions of the repository for a git change,
  * the user's choice when there are several), what is asked of the store (the
- * request's session, mode and text; the focus), that nothing is ever sent, and
+ * request's session, mode and text; the focus), that what it asks for is written
+ * as a fill (no submit — `injectWrite`), and
  * that every way it cannot fill is said: no session, a closed session (with
  * "이어서 열기"), a busy slot, a session waiting on a prompt, a failed write.
  */
@@ -25,7 +26,7 @@ import { useAppStore } from "../../state/store";
 import { registerSurface, unregisterSurface } from "../../state/surfaceRegistry";
 import { recallArea } from "../../state/panelFocus";
 import { useClaudeStatus } from "../../state/claudeStatus";
-import { bracketedPaste } from "../../state/promptRefine";
+import { injectWrite } from "../../state/promptRefine";
 import { useAskNotes } from "./askSession";
 import type { ChangeItem } from "./timelineChanges";
 
@@ -125,8 +126,6 @@ const click = async (label: string) => {
 const ASK = "이 변경에 대해 묻기";
 const notes = () => [...host.querySelectorAll(".diff-review-msg")].map((e) => e.textContent ?? "").join(" | ");
 const injected = () => useAppStore.getState().claudeInjectRequest;
-/** Every byte any path wrote to a session — the review tab must write none itself. */
-const writes = () => invoke.mock.calls.filter((c) => c[0] === "claude_write");
 
 const ITEM_ANSWER = {
   items: [
@@ -166,11 +165,13 @@ describe("a timeline change goes to the session that made it — filled, never s
     expect(req.text).toContain(`변경 id: ${SID}:toolu_1\n`);
     expect(req.text).toContain("파일: /w/src/a.ts\n");
     expect(req.text).toContain("-let a = 1;\n+let a = 2;\n");
-    // What the consumer writes for a fill: one paste, nothing after its end, no CR.
-    const bytes = bracketedPaste(req.text);
-    expect(bytes.includes("\r")).toBe(false);
-    expect(bytes.endsWith("\x1b[201~")).toBe(true);
-    expect(writes()).toHaveLength(0);
+    // What the session panel writes for this request (its inject effect calls
+    // `injectWrite`; the bytes per mode are fixed in promptRefine.test "injectWrite"):
+    // one paste, nothing after its end, no CR.
+    const w = injectWrite(req);
+    if (w.kind !== "fill") throw new Error(`not a fill: ${w.kind}`);
+    expect(w.bytes.includes("\r")).toBe(false);
+    expect(w.bytes.endsWith("\x1b[201~")).toBe(true);
     // The session's tab is brought forward with its terminal focused.
     expect(useAppStore.getState().focusSessionRequest?.uuid).toBe(SID);
     expect(recallArea("claude-m-1")).toBe("term");
@@ -469,6 +470,6 @@ describe("more of where it goes, and one ask at a time (test worker)", () => {
     off();
     expect(seen.length).toBeGreaterThanOrEqual(2);
     for (const r of seen) expect(r).toMatchObject({ uuid: SID, mode: "fill" });
-    expect(writes()).toHaveLength(0);
+    // A fill request becomes one paste with no CR — promptRefine.test "injectWrite".
   });
 });

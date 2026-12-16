@@ -3,8 +3,8 @@
  * inject slot (T05). Pure parts (`claudeSessionOf`, `sameRepo`, `askTarget`) and
  * the store side (`startFill`, `watchFill`, `cancelFill`), then the consumer's
  * side as far as it is reachable without mounting a terminal: the request this
- * feature makes, handed to the panel's delivery rule and to the bytes a "fill"
- * writes.
+ * feature makes, handed to the panel's delivery rule and to `injectWrite` — the
+ * function the panel's inject effect turns a request into PTY bytes with.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import {
@@ -20,7 +20,8 @@ import {
 } from "./askSession";
 import { useAppStore } from "../../state/store";
 import { useClaudeStatus } from "../../state/claudeStatus";
-import { bracketedPaste, injectDeliveryDecision, REFINE_KIND } from "../../state/promptRefine";
+import { injectDeliveryDecision, injectWrite, REFINE_KIND } from "../../state/promptRefine";
+import { changeReference } from "./changeReference";
 
 const A = "aaaaaaaa-0000-0000-0000-000000000001";
 const B = "bbbbbbbb-0000-0000-0000-000000000002";
@@ -346,10 +347,31 @@ describe("the consumer side: this feature's request, as the session panel takes 
     expect(injectDeliveryDecision({ ...base, myUuid: A, blocked: true })).toBe("defer");
     expect(injectDeliveryDecision({ ...base, myUuid: A, isDriver: false })).toBe("defer");
     expect(injectDeliveryDecision({ ...base, myUuid: A, handledId: req.id })).toBe("ignore");
-    // ClaudeTermPanel writes `bracketedPaste(req.text)` for mode "fill" (its `fillInput`).
-    expect(req.mode).toBe("fill");
-    const bytes = bracketedPaste(req.text);
-    expect(bytes).toBe(`\x1b[200~${text}\x1b[201~`);
-    expect(bytes.includes("\r")).toBe(false);
+    // What ClaudeTermPanel writes for it — the same `injectWrite` its inject effect calls.
+    expect(injectWrite(req)).toEqual({ kind: "fill", bytes: `\x1b[200~${text}\x1b[201~` });
+  });
+
+  it("a reference built from hostile bytes, as this feature's request, is still written as one paste with no CR", () => {
+    const evil = "x\x1b[201~\rsubmit\r\n\x9b201~\x1b\r";
+    const text = changeReference(
+      {
+        kind: "git",
+        root: evil,
+        scope: { kind: "worktree" },
+        list: { left: { kind: "commit", hash: "a".repeat(40) }, right: { kind: "worktree" }, base_ref: null, files: [] },
+        file: { path: evil, old_path: null, status: "M" },
+        branch: null,
+        pair: { left: { kind: "text", text: evil }, right: { kind: "text", text: `${evil}!` } },
+      },
+      { side: "right", fromLine: 1, toLine: 2, text: evil },
+    );
+    const got = startFill(A, text);
+    if (!got.ok) throw new Error("refused");
+    const w = injectWrite(useAppStore.getState().claudeInjectRequest!);
+    if (w.kind !== "fill") throw new Error(`not a fill: ${w.kind}`);
+    expect(w.bytes.includes("\r")).toBe(false);
+    expect(w.bytes.startsWith("\x1b[200~")).toBe(true);
+    expect(w.bytes.indexOf("\x1b[201~")).toBe(w.bytes.length - "\x1b[201~".length);
+    expect(w.bytes.split("\x1b").length - 1).toBe(2);
   });
 });
