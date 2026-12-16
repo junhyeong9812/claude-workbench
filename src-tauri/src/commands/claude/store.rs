@@ -410,6 +410,14 @@ fn assemble_turn(
             }
         }
     }
+    // 넘겨받은 전사 가운데 이 턴의 에이전트만 — 호출부의 거름에 기대지 않는다.
+    let turns = agent_turns(&main.items, metas);
+    let agents: std::collections::BTreeMap<String, Vec<TimelineItem>> = agents
+        .iter()
+        .filter(|(aid, _)| turns.get(*aid).copied().flatten() == Some(n))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let agents = &agents;
     let mut children: std::collections::HashMap<(Option<String>, String), Vec<String>> =
         std::collections::HashMap::new();
     for aid in agents.keys() {
@@ -501,73 +509,111 @@ pub async fn claude_change_items(
     tool_call_id: Option<String>,
     turn: Option<u64>,
 ) -> Result<ChangeItems, AppError> {
-    // uuid·agent_id 는 경로 조각이 된다 — claude_item_detail 과 같은 방어선.
-    if !core_lib::snapshot::is_safe_uuid(&uuid)
-        || agent_id.as_deref().is_some_and(|a| !core_lib::snapshot::is_safe_uuid(a))
-    {
-        return Err(AppError::new("Invalid session id"));
-    }
-    if tool_call_id.is_some() == turn.is_some() || (agent_id.is_some() && turn.is_some()) {
-        return Err(AppError::new("Invalid change address"));
-    }
+    // 주소 검증이 먼저다 — uuid 는 아래 전사 찾기의 경로 조각이 된다.
+    let addr = Lookup {
+        project: &project,
+        uuid: &uuid,
+        agent_id: agent_id.as_deref(),
+        tool_call_id: tool_call_id.as_deref(),
+        turn,
+    };
+    check_address(&addr).map_err(AppError::new)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let root = core_lib::jsonl::claude_projects_root();
-        let jsonl = match &root {
-            Some(r) => core_lib::jsonl::find_session_jsonl(r, &uuid)
+        let addr = Lookup {
+            project: &project,
+            uuid: &uuid,
+            agent_id: agent_id.as_deref(),
+            tool_call_id: tool_call_id.as_deref(),
+            turn,
+        };
+        let jsonl = match core_lib::jsonl::claude_projects_root() {
+            Some(r) => core_lib::jsonl::find_session_jsonl(&r, &uuid)
                 .map_err(|e| AppError::new(io_message("Locate transcript", &e)))?,
             None => None,
         };
-        // 서브에이전트 전사가 있는 곳(본 세션 전사가 있을 때만).
-        let sub_dir = jsonl.as_ref().map(|j| j.with_extension("").join("subagents"));
-        let rec = if let Some(aid) = &agent_id {
-            let jsonl = jsonl.ok_or_else(|| AppError::new("Session transcript not found"))?;
-            let path = jsonl
-                .with_extension("")
-                .join("subagents")
-                .join(format!("agent-{aid}.jsonl"));
-            if !path.is_file() {
-                return Err(AppError::new("Subagent transcript not found"));
-            }
-            read_transcript(&project, aid, &path)
-                .map_err(|e| AppError::new(io_message("Read subagent transcript", &e)))?
-        } else if let Some(path) = jsonl {
-            read_transcript(&project, &uuid, &path)
-                .map_err(|e| AppError::new(io_message("Read transcript", &e)))?
-        } else {
+        change_items_in(&addr, jsonl.as_deref(), || {
             let base = app
                 .path()
                 .app_data_dir()
-                .map_err(|_| AppError::new("Cannot resolve app data directory"))?;
-            let snap = core_lib::snapshot::load(&base, &project, &uuid)
-                .ok_or_else(|| AppError::new("Session transcript not found"))?;
-            Recorded { turns: snap.turns.iter().map(|(k, _)| *k).collect(), items: snap.items }
-        };
-        let n = match (&tool_call_id, turn) {
-            (Some(id), _) => {
-                let items = select_item(&rec, id).map_err(AppError::new)?;
-                return Ok(ChangeItems { items, unattributed_agents: 0 });
-            }
-            (None, Some(n)) => n,
-            (None, None) => unreachable!("checked above"),
-        };
-        let metas = sub_dir.as_deref().map(read_agent_metas).unwrap_or_default();
-        let turns = agent_turns(&rec.items, &metas);
-        let unattributed_agents = turns.values().filter(|t| t.is_none()).count();
-        let mut agents = std::collections::BTreeMap::new();
-        for (aid, t) in &turns {
-            if *t != Some(n) {
-                continue; // 다른 턴(또는 모르는 턴)의 에이전트 전사는 읽지 않는다
-            }
-            let Some(dir) = &sub_dir else { continue };
-            let sub = read_transcript(&project, aid, &dir.join(format!("agent-{aid}.jsonl")))
-                .map_err(|e| AppError::new(io_message("Read subagent transcript", &e)))?;
-            agents.insert(aid.clone(), sub.items);
-        }
-        let items = assemble_turn(&rec, n, &metas, &agents).map_err(AppError::new)?;
-        Ok(ChangeItems { items, unattributed_agents })
+                .map_err(|_| "Cannot resolve app data directory".to_string())?;
+            Ok(core_lib::snapshot::load(&base, &project, &uuid)
+                .map(|snap| Recorded { turns: snap.turns.iter().map(|(k, _)| *k).collect(), items: snap.items }))
+        })
+        .map_err(AppError::new)
     })
     .await
     .map_err(|_| AppError::new("Change lookup task failed"))?
+}
+
+/// `claude_change_items` 가 받는 주소.
+struct Lookup<'a> {
+    project: &'a str,
+    uuid: &'a str,
+    agent_id: Option<&'a str>,
+    tool_call_id: Option<&'a str>,
+    turn: Option<u64>,
+}
+
+/// 주소가 말이 되나 — uuid·agent_id 는 경로 조각이 되므로 안전한 id 여야 하고
+/// (`claude_item_detail` 과 같은 방어선), 항목과 턴은 정확히 하나, 에이전트는 턴과
+/// 함께 받지 않는다(서브에이전트 전사의 턴은 부모 턴과 번호가 다르다).
+fn check_address(a: &Lookup<'_>) -> Result<(), String> {
+    if !core_lib::snapshot::is_safe_uuid(a.uuid)
+        || a.agent_id.is_some_and(|x| !core_lib::snapshot::is_safe_uuid(x))
+    {
+        return Err("Invalid session id".into());
+    }
+    if a.tool_call_id.is_some() == a.turn.is_some() || (a.agent_id.is_some() && a.turn.is_some()) {
+        return Err("Invalid change address".into());
+    }
+    Ok(())
+}
+
+/// 커맨드 본문 — 경로는 인자로 받는다(테스트가 임시 폴더로 부른다).
+/// `jsonl` = 본 세션 전사(없으면 None), `snapshot` = 전사가 없을 때만 부르는 폴백.
+fn change_items_in(
+    a: &Lookup<'_>,
+    jsonl: Option<&std::path::Path>,
+    snapshot: impl FnOnce() -> Result<Option<Recorded>, String>,
+) -> Result<ChangeItems, String> {
+    check_address(a)?;
+    // 서브에이전트 전사가 있는 곳(본 세션 전사가 있을 때만).
+    let sub_dir = jsonl.map(|j| j.with_extension("").join("subagents"));
+    let rec = if let Some(aid) = a.agent_id {
+        let dir = sub_dir.as_ref().ok_or("Session transcript not found")?;
+        let path = dir.join(format!("agent-{aid}.jsonl"));
+        if !path.is_file() {
+            return Err("Subagent transcript not found".into());
+        }
+        read_transcript(a.project, aid, &path).map_err(|e| io_message("Read subagent transcript", &e))?
+    } else if let Some(path) = jsonl {
+        read_transcript(a.project, a.uuid, path).map_err(|e| io_message("Read transcript", &e))?
+    } else {
+        snapshot()?.ok_or("Session transcript not found")?
+    };
+    let n = match (a.tool_call_id, a.turn) {
+        (Some(id), _) => {
+            let items = select_item(&rec, id)?;
+            return Ok(ChangeItems { items, unattributed_agents: 0 });
+        }
+        (None, Some(n)) => n,
+        (None, None) => unreachable!("checked above"),
+    };
+    let metas = sub_dir.as_deref().map(read_agent_metas).unwrap_or_default();
+    let turns = agent_turns(&rec.items, &metas);
+    let unattributed_agents = turns.values().filter(|t| t.is_none()).count();
+    let mut agents = std::collections::BTreeMap::new();
+    for (aid, t) in &turns {
+        if *t != Some(n) {
+            continue; // 다른 턴(또는 모르는 턴)의 에이전트 전사는 읽지 않는다
+        }
+        let Some(dir) = &sub_dir else { continue };
+        let sub = read_transcript(a.project, aid, &dir.join(format!("agent-{aid}.jsonl")))
+            .map_err(|e| io_message("Read subagent transcript", &e))?;
+        agents.insert(aid.clone(), sub.items);
+    }
+    let items = assemble_turn(&rec, n, &metas, &agents)?;
+    Ok(ChangeItems { items, unattributed_agents })
 }
 
 #[cfg(test)]
@@ -977,20 +1023,10 @@ mod tests {
         f
     }
 
-    /// 턴 조회 — `claude_change_items` 의 턴 갈래와 같은 차례.
-    fn turn_lookup(f: &Fixture, n: u64) -> Result<ChangeItems, &'static str> {
-        let rec = read_transcript("/w", SID, &f.main()).unwrap();
-        let metas = read_agent_metas(&f.sub());
-        let turns = agent_turns(&rec.items, &metas);
-        let unattributed_agents = turns.values().filter(|t| t.is_none()).count();
-        let mut agents = std::collections::BTreeMap::new();
-        for (aid, t) in &turns {
-            if *t == Some(n) {
-                let sub = read_transcript("/w", aid, &f.sub().join(format!("agent-{aid}.jsonl"))).unwrap();
-                agents.insert(aid.clone(), sub.items);
-            }
-        }
-        Ok(ChangeItems { items: assemble_turn(&rec, n, &metas, &agents)?, unattributed_agents })
+    /// 턴 조회 — 커맨드 본문(`change_items_in`) 그대로.
+    fn turn_lookup(f: &Fixture, n: u64) -> Result<ChangeItems, String> {
+        let a = Lookup { project: "/w", uuid: SID, agent_id: None, tool_call_id: None, turn: Some(n) };
+        change_items_in(&a, Some(&f.main()), || Ok(None))
     }
     fn rows(c: &ChangeItems) -> Vec<(String, Option<String>)> {
         c.items.iter().map(|i| (i.tool_call_id.clone(), i.agent.clone())).collect()
@@ -1057,7 +1093,7 @@ mod tests {
         let f = session_dir();
         assert!(turn_lookup(&f, 2).unwrap().items.is_empty(), "read-only turn");
         assert!(turn_lookup(&f, 4).unwrap().items.is_empty(), "no-tool turn");
-        assert_eq!(turn_lookup(&f, 9).err(), Some("Turn not found in the transcript"));
+        assert_eq!(turn_lookup(&f, 9).err().as_deref(), Some("Turn not found in the transcript"));
     }
 
     #[test]
@@ -1118,5 +1154,63 @@ mod tests {
         std::fs::write(wf.join("agent-aW.meta.json"), r#"{"agentType":"workflow-subagent","spawnDepth":1}"#).unwrap();
         // aN (no meta) + aW (workflow) — both are records the turn could not place.
         assert_eq!(turn_lookup(&f, 1).unwrap().unattributed_agents, 2);
+    }
+
+    // ---- K3: 커맨드 본문(경로를 인자로 받는 함수)을 직접 부른다 ----
+
+    fn lookup<'a>(agent: Option<&'a str>, item: Option<&'a str>, turn: Option<u64>) -> Lookup<'a> {
+        Lookup { project: "/w", uuid: SID, agent_id: agent, tool_call_id: item, turn }
+    }
+
+    #[test]
+    fn the_body_answers_a_turn_from_the_session_folder() {
+        let f = session_dir();
+        let got = change_items_in(&lookup(None, None, Some(3)), Some(&f.main()), || Ok(None)).unwrap();
+        assert_eq!(rows(&got), [row("s-e1", Some("aS"))]);
+        assert_eq!(got.unattributed_agents, 1);
+    }
+
+    #[test]
+    fn a_turn_never_takes_an_agent_of_another_turn_even_when_handed_one() {
+        let f = session_dir();
+        let rec = read_transcript("/w", SID, &f.main()).unwrap();
+        let metas = read_agent_metas(&f.sub());
+        // aS belongs to turn 3 — handed to turn 1 it must still stay out.
+        let mut agents = BTreeMap::new();
+        for aid in ["aA", "aB", "aF", "aS"] {
+            let path = f.sub().join(format!("agent-{aid}.jsonl"));
+            agents.insert(aid.to_string(), read_transcript("/w", aid, &path).unwrap().items);
+        }
+        let got = assemble_turn(&rec, 1, &metas, &agents).unwrap();
+        assert!(got.iter().all(|c| c.tool_call_id != "s-e1"), "{:?}", got.iter().map(|c| &c.tool_call_id).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn without_a_transcript_the_body_falls_back_to_the_snapshot_and_without_both_it_says_so() {
+        let snap = || Ok(Some(Recorded { items: vec![ti("s-1", 1, 1, true)], turns: vec![1] }));
+        let got = change_items_in(&lookup(None, Some("s-1"), None), None, snap).unwrap();
+        assert_eq!(got.items[0].tool_call_id, "s-1");
+        let err = change_items_in(&lookup(None, Some("s-1"), None), None, || Ok(None)).unwrap_err();
+        assert_eq!(err, "Session transcript not found");
+    }
+
+    #[test]
+    fn a_subagent_item_without_its_transcript_is_an_error() {
+        let f = session_dir();
+        let err = change_items_in(&lookup(Some("aGone"), Some("x"), None), Some(&f.main()), || Ok(None)).unwrap_err();
+        assert_eq!(err, "Subagent transcript not found");
+    }
+
+    #[test]
+    fn a_bad_address_is_refused_before_anything_is_read() {
+        for (l, why) in [
+            (lookup(None, None, None), "neither item nor turn"),
+            (lookup(None, Some("x"), Some(1)), "both"),
+            (lookup(Some("aA"), None, Some(1)), "agent with a turn"),
+            (Lookup { uuid: "../x", ..lookup(None, Some("x"), None) }, "unsafe uuid"),
+            (lookup(Some("../x"), Some("x"), None), "unsafe agent"),
+        ] {
+            assert!(change_items_in(&l, None, || panic!("read for {why}")).is_err(), "{why}");
+        }
     }
 }
