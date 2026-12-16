@@ -13,6 +13,7 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { TimelineView } from "./TimelineView";
 import { useClaudeTimeline } from "../hooks/useClaudeTimeline";
 import { PEEK_KIND } from "../state/timelinePeek";
+import { useTimelineReview } from "../hooks/useTimelineReview";
 
 export interface TimelinePeekParams {
   kind?: typeof PEEK_KIND;
@@ -37,6 +38,9 @@ export function TimelinePeekPanel(props: IDockviewPanelProps<TimelinePeekParams>
   // Claude 탭 소유(범위 절제: spec ④ "타임라인만 표시").
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedTurn, setSelectedTurn] = useState<number | null>(null);
+  // "diff로 보기" (T04) — the review tab reads the session's record by address,
+  // so it does not depend on this peek staying open.
+  const onReview = useTimelineReview(project);
 
   // peek는 원 Claude 탭의 **동반 뷰**다 — 그 탭이 dock에서 사라지면(닫기, 또는
   // 다른 창으로 전송) peek도 같이 닫는다. 배지로 남겨 두면 세션은 멀쩡한데 죽은
@@ -98,6 +102,7 @@ export function TimelinePeekPanel(props: IDockviewPanelProps<TimelinePeekParams>
               scope="live"
               followBottom
               sessionCwd={project ?? undefined}
+              onReview={onReview}
               onSelect={(it) => {
                 setSelectedId(it.tool_call_id);
                 setSelectedTurn(null);

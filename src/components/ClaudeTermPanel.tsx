@@ -81,6 +81,7 @@ import { loadAgentOptions } from "../state/agentOptions";
 import { MemoEditor, type MemoDoc, type MemoHandle, type MemoSaveResult } from "./MemoEditor";
 import { useClaudeUi } from "../state/claudeUi";
 import { SubagentsPane } from "./SubagentsPane";
+import { useTimelineReview } from "../hooks/useTimelineReview";
 import { handleScrollKey } from "./scrollKeys";
 import {
   useClaudeStatus,
@@ -233,6 +234,11 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
     project: props.params.project ?? useAppStore.getState().activeProject ?? null,
     uuid: props.params.sessionUuid ?? props.params.loadSessionId ?? null,
   });
+  // "diff로 보기" on the timeline's edit items / turns (T04): a review tab in this
+  // surface's dock, addressed by the session's project + uuid.
+  const onReview = useTimelineReview(
+    props.params.project ?? useAppStore.getState().activeProject ?? null,
+  );
   // Width (px) of the detail viewer + timeline panes; drag splitters to resize.
   const [viewerWidth, setViewerWidth] = useState(480);
   const [timelineWidth, setTimelineWidth] = useState(360);
@@ -2477,6 +2483,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
             <SubagentsPane
               subagents={subagents}
               onExpand={requestSubagent}
+              onReview={onReview}
               selectedId={selectedId}
               onSelect={(it) => {
                 setSelectedId(it.tool_call_id);
@@ -2541,6 +2548,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
             scope="live"
             followBottom
             sessionCwd={props.params.project ?? useAppStore.getState().activeProject ?? undefined}
+            onReview={onReview}
             onSelect={(it) => {
               setSelectedId(it.tool_call_id);
               setTextView(null);
