@@ -6,6 +6,7 @@ import { useAppStore } from "../../state/store";
 import { langFor } from "../cmLang";
 import { cmThemeExt } from "../cmTheme";
 import type { ComparePair, FileSide } from "./compare";
+import type { DiffSelection } from "./changeReference";
 import { DIFF_MAX_LINES, lineCount, lineDiff } from "./lineDiff";
 
 /** What the view shows for a pair: a drawn diff, or a sentence saying why not. */
@@ -83,6 +84,20 @@ export function diffContent(pair: ComparePair, absentLeftNote = "새 파일"): D
   return { kind: "draw", left: l, right: r, note };
 }
 
+/**
+ * The selected lines of `state` (one side's editor), or null when nothing is
+ * selected (a bare cursor). A selection that ends at the start of a line does
+ * not take that line. Pure — tested.
+ */
+export function selectionOf(state: EditorState, side: DiffSelection["side"]): DiffSelection | null {
+  const r = state.selection.main;
+  if (r.empty) return null;
+  const from = state.doc.lineAt(r.from).number;
+  const end = state.doc.lineAt(r.to);
+  const to = end.from === r.to && end.number > from ? end.number - 1 : end.number;
+  return { side, fromLine: from, toLine: to, text: state.sliceDoc(r.from, r.to) };
+}
+
 /** Unchanged stretches longer than this fold away (3 lines kept around a change). */
 const COLLAPSE = { margin: 3, minSize: 4 };
 
@@ -100,6 +115,9 @@ export interface DiffViewProps {
   /** What an absent left side means to this caller — "새 파일" (git) unless said
    * otherwise. A timeline Write has no prior text recorded, which is not a new file. */
   absentLeftNote?: string;
+  /** Told the user's selection whenever it changes (null = none, or the drawn
+   * diff went away). One column shows the after side, so it reports `right`. */
+  onSelection?: (sel: DiffSelection | null) => void;
 }
 
 /**
@@ -109,13 +127,16 @@ export interface DiffViewProps {
  * folded, previous/next change buttons. A pair it cannot draw is described in
  * words ({@link diffContent}). A view, not a panel — callers own fetching.
  */
-export function DiffView({ path, pair, error, onRefresh, title, absentLeftNote }: DiffViewProps) {
+export function DiffView({ path, pair, error, onRefresh, title, absentLeftNote, onSelection }: DiffViewProps) {
   const layout = useAppStore((s) => s.diffLayout);
   const setLayout = useAppStore((s) => s.setDiffLayout);
   const theme = useAppStore((s) => s.theme);
   const hostRef = useRef<HTMLDivElement | null>(null);
   /** The editor the change buttons move in (the right side in `split`). */
   const navRef = useRef<EditorView | null>(null);
+  // The latest listener, read by the editors (rebuilding them for a new callback would lose the selection).
+  const onSelectionRef = useRef(onSelection);
+  onSelectionRef.current = onSelection;
 
   const content = pair ? diffContent(pair, absentLeftNote) : null;
   const draw = content?.kind === "draw" ? content : null;
@@ -131,11 +152,15 @@ export function DiffView({ path, pair, error, onRefresh, title, absentLeftNote }
       ...langFor(path),
     ];
     const diffConfig = { override: lineDiff };
+    const reportSelection = (side: DiffSelection["side"]) =>
+      EditorView.updateListener.of((u) => {
+        if (u.selectionSet) onSelectionRef.current?.(selectionOf(u.state, side));
+      });
     let destroy: () => void;
     if (layout === "split") {
       const mv = new MergeView({
-        a: { doc: draw.left, extensions: common },
-        b: { doc: draw.right, extensions: common },
+        a: { doc: draw.left, extensions: [...common, reportSelection("left")] },
+        b: { doc: draw.right, extensions: [...common, reportSelection("right")] },
         parent: host,
         gutter: true,
         collapseUnchanged: COLLAPSE,
@@ -150,6 +175,7 @@ export function DiffView({ path, pair, error, onRefresh, title, absentLeftNote }
           doc: draw.right,
           extensions: [
             ...common,
+            reportSelection("right"),
             unifiedMergeView({
               original: draw.left,
               mergeControls: false,
@@ -166,6 +192,7 @@ export function DiffView({ path, pair, error, onRefresh, title, absentLeftNote }
     return () => {
       navRef.current = null;
       destroy();
+      onSelectionRef.current?.(null); // the selection went with the editors
     };
   }, [draw?.left, draw?.right, layout, theme, path]); // eslint-disable-line react-hooks/exhaustive-deps
 

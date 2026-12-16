@@ -16,7 +16,9 @@ import { getChunks } from "@codemirror/merge";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import { DiffView, diffContent } from "./DiffView";
+import { DiffView, diffContent, selectionOf } from "./DiffView";
+import { EditorState } from "@codemirror/state";
+import type { DiffSelection } from "./changeReference";
 import type { ComparePair } from "./compare";
 import { DIFF_MAX_LINES } from "./lineDiff";
 import { DiffPanel, type DiffParams } from "../DiffPanel";
@@ -679,5 +681,42 @@ describe("a caller may name an absent left side (T04 — a timeline Write)", () 
       text: "이전 내용 기록 없음 — 내용이 비어 있습니다",
     });
     expect(diffContent(pair)).toMatchObject({ note: "새 파일" });
+  });
+});
+
+describe("the view tells its caller what the user selected (T05)", () => {
+  const pair: ComparePair = { left: text("a\nb\nc\n"), right: text("a\nB\nc\nd\n") };
+
+  it("selectionOf: none for a bare cursor; whole lines, a trailing line start not counted", () => {
+    const st = (anchor: number, head?: number) =>
+      EditorState.create({ doc: "one\ntwo\nthree\n", selection: { anchor, head } });
+    expect(selectionOf(st(5), "right")).toBeNull();
+    expect(selectionOf(st(4, 8), "right")).toEqual({ side: "right", fromLine: 2, toLine: 2, text: "two\n" });
+    expect(selectionOf(st(5, 10), "left")).toEqual({ side: "left", fromLine: 2, toLine: 3, text: "wo\nth" });
+  });
+
+  it("one column: reports the after side's lines, then null when the selection collapses", async () => {
+    const seen: (DiffSelection | null)[] = [];
+    await render(<DiffView path="x.txt" pair={pair} error={null} onRefresh={() => {}} onSelection={(s) => seen.push(s)} />);
+    const view = EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+    await act(async () => view.dispatch({ selection: { anchor: 2, head: 7 } }));
+    expect(seen[seen.length - 1]).toEqual({ side: "right", fromLine: 2, toLine: 4, text: "B\nc\nd" });
+    await act(async () => view.dispatch({ selection: { anchor: 1 } }));
+    expect(seen[seen.length - 1]).toBeNull();
+  });
+
+  it("two sides: each editor reports its own side; switching layout drops the selection", async () => {
+    useAppStore.setState({ diffLayout: "split" });
+    const seen: (DiffSelection | null)[] = [];
+    await render(<DiffView path="x.txt" pair={pair} error={null} onRefresh={() => {}} onSelection={(s) => seen.push(s)} />);
+    const [a, b] = [...host.querySelectorAll(".cm-mergeView .cm-editor")].map(
+      (e) => EditorView.findFromDOM(e as HTMLElement)!,
+    );
+    await act(async () => a.dispatch({ selection: { anchor: 0, head: 3 } }));
+    expect(seen[seen.length - 1]).toEqual({ side: "left", fromLine: 1, toLine: 2, text: "a\nb" });
+    await act(async () => b.dispatch({ selection: { anchor: 2, head: 3 } }));
+    expect(seen[seen.length - 1]).toEqual({ side: "right", fromLine: 2, toLine: 2, text: "B" });
+    await act(async () => button("한 줄").click());
+    expect(seen[seen.length - 1]).toBeNull();
   });
 });
