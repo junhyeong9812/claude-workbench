@@ -826,4 +826,297 @@ mod tests {
         assert_eq!(m["a2"], meta("toolu_2", Some("a1"), "중첩"));
         assert_eq!(m["old"], None);
     }
+
+    // ---- 실 기록 모양의 세션 폴더로 (T04 테스트 워커) ----
+    //
+    // 위 테스트들은 매퍼를 거치지 않은 아이템(`ti`)으로 순수 함수를 본다. 여기서는
+    // 실제 Claude Code 기록과 같은 모양 — 본 전사 `<sid>.jsonl`, `<sid>/subagents/
+    // agent-<id>.jsonl` + `agent-<id>.meta.json`(실측 키: agentType · description ·
+    // toolUseId · parentAgentId · spawnDepth · isFork), 레코드마다 parentUuid · uuid ·
+    // isSidechain · agentId · sessionId(= 본 세션) · toolUseResult(originalFile 포함),
+    // fork 전사의 첫 줄 `fork-context-ref` — 을 디스크에 두고 매퍼부터 지난다.
+    // 커맨드 본문은 AppHandle 을 받아 테스트에서 부를 수 없으므로, 턴 조회는 커맨드의
+    // 순서(메타 읽기 → 귀속 → 그 턴 에이전트만 읽기 → 모으기)를 그대로 밟는다.
+
+    const SID: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+
+    /// 레코드 한 줄을 실 기록 모양으로. `agent` 가 있으면 사이드체인(서브에이전트 전사).
+    fn rec_line(kind: &str, agent: Option<&str>, message: serde_json::Value, extra: serde_json::Value) -> String {
+        static U: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let u = U.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut v = serde_json::json!({
+            "parentUuid": format!("p-{u}"), "uuid": format!("u-{u}"), "type": kind,
+            "isSidechain": agent.is_some(), "sessionId": SID, "session_id": SID,
+            "cwd": "/w", "gitBranch": "main", "version": "2.1.0", "userType": "external",
+            "timestamp": "2026-12-15T00:00:00.000Z", "message": message,
+        });
+        if let Some(a) = agent {
+            v["agentId"] = a.into();
+        }
+        if let serde_json::Value::Object(m) = extra {
+            for (k, x) in m {
+                v[k] = x;
+            }
+        }
+        v.to_string() + "\n"
+    }
+    fn prompt(agent: Option<&str>, text: &str) -> String {
+        rec_line("user", agent, serde_json::json!({"role":"user","content":text}), serde_json::json!({}))
+    }
+    /// assistant tool_use + 그 tool_result(실 기록처럼 toolUseResult 에 파일 전체를 싣는다).
+    fn call(agent: Option<&str>, id: &str, name: &str, input: serde_json::Value) -> String {
+        let a = rec_line(
+            "assistant",
+            agent,
+            serde_json::json!({"model":"claude-opus","id":format!("msg_{id}"),"type":"message","role":"assistant",
+                "content":[{"type":"tool_use","id":id,"name":name,"input":input,"caller":{"type":"direct"}}],
+                "stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}),
+            serde_json::json!({"requestId":"req_1"}),
+        );
+        let r = rec_line(
+            "user",
+            agent,
+            serde_json::json!({"role":"user","content":[{"tool_use_id":id,"type":"tool_result",
+                "content":"SECRET-TOOL-RESULT-BODY"}]}),
+            serde_json::json!({"toolUseResult":{"filePath":"/w/x","oldString":"o","newString":"n",
+                "originalFile":"SECRET-ORIGINAL-FILE-BODY","structuredPatch":[],"userModified":false,"replaceAll":false},
+                "sourceToolAssistantUUID":"x"}),
+        );
+        a + &r
+    }
+    fn edit(agent: Option<&str>, id: &str, path: &str, old: &str, new: &str) -> String {
+        call(agent, id, "Edit", serde_json::json!({"file_path":path,"old_string":old,"new_string":new,"replace_all":false}))
+    }
+    fn spawn(agent: Option<&str>, id: &str, desc: &str) -> String {
+        call(agent, id, "Agent", serde_json::json!({"description":desc,"prompt":"do it","subagent_type":"general-purpose"}))
+    }
+
+    /// 세션 폴더 하나. 본 세션:
+    ///  턴 1: Edit m-e1 · Agent m-ag-A · Agent m-ag-F(fork) · Edit m-e2
+    ///  턴 2: Read 만 · 턴 3: Agent m-ag-S(수정은 서브에이전트만) · 턴 4: 도구 없음
+    /// 서브에이전트: A(수정 a-e1 · Agent a-ag-B · 수정 a-e2) · B(중첩 2단 — A 가 띄움, 수정 b-e1)
+    /// · F(fork — 본 세션의 m-e1 과 자기를 띄운 m-ag-F 를 같은 id 로 다시 적고, 자기 수정 f-e1)
+    /// · S(수정 s-e1) · N(meta 없음 — 옛 CLI, 수정 n-e1).
+    struct Fixture {
+        dir: std::path::PathBuf,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+    impl Fixture {
+        fn main(&self) -> std::path::PathBuf {
+            self.dir.join(format!("{SID}.jsonl"))
+        }
+        fn sub(&self) -> std::path::PathBuf {
+            self.dir.join(SID).join("subagents")
+        }
+    }
+    fn session_dir() -> Fixture {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let k = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("cw-turn-record-{}-{k}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = Fixture { dir };
+        std::fs::create_dir_all(f.sub()).unwrap();
+        let main = [
+            prompt(None, "one"),
+            edit(None, "m-e1", "/w/a.ts", "let a = 1;\n", "let a = 2;\n"),
+            spawn(None, "m-ag-A", "구현 A"),
+            spawn(None, "m-ag-F", "fork F"),
+            edit(None, "m-e2", "/w/a.ts", "let a = 2;\n", "let a = 3;\n"),
+            prompt(None, "two"),
+            call(None, "m-read", "Read", serde_json::json!({"file_path":"/w/a.ts"})),
+            prompt(None, "three"),
+            spawn(None, "m-ag-S", "서브만"),
+            prompt(None, "four — no tools"),
+        ]
+        .concat();
+        std::fs::write(f.main(), main).unwrap();
+        let agent = |aid: &str, meta: Option<serde_json::Value>, body: String| {
+            std::fs::write(f.sub().join(format!("agent-{aid}.jsonl")), body).unwrap();
+            if let Some(m) = meta {
+                std::fs::write(f.sub().join(format!("agent-{aid}.meta.json")), m.to_string()).unwrap();
+            }
+        };
+        agent(
+            "aA",
+            Some(serde_json::json!({"agentType":"general-purpose","description":"구현 A","toolUseId":"m-ag-A","spawnDepth":1})),
+            [
+                prompt(Some("aA"), "do it"),
+                edit(Some("aA"), "a-e1", "/w/b.ts", "b1\n", "b2\n"),
+                spawn(Some("aA"), "a-ag-B", "중첩 B"),
+                edit(Some("aA"), "a-e2", "/w/b.ts", "b2\n", "b3\n"),
+            ]
+            .concat(),
+        );
+        agent(
+            "aB",
+            Some(serde_json::json!({"agentType":"Explore","description":"중첩 B","toolUseId":"a-ag-B","parentAgentId":"aA","spawnDepth":2})),
+            [prompt(Some("aB"), "nested"), edit(Some("aB"), "b-e1", "/w/c.ts", "c1\n", "c2\n")].concat(),
+        );
+        agent(
+            "aF",
+            Some(serde_json::json!({"agentType":"fork","isFork":true,"description":"fork F","toolUseId":"m-ag-F","spawnDepth":1})),
+            [
+                serde_json::json!({"type":"fork-context-ref","agentId":"aF"}).to_string() + "\n",
+                prompt(Some("aF"), "one"),
+                edit(Some("aF"), "m-e1", "/w/a.ts", "let a = 1;\n", "let a = 2;\n"), // 부모의 재기록
+                spawn(Some("aF"), "m-ag-F", "fork F"),                                // 자기를 띄운 호출의 재기록
+                edit(Some("aF"), "f-e1", "/w/f.ts", "f1\n", "f2\n"),
+            ]
+            .concat(),
+        );
+        agent(
+            "aS",
+            Some(serde_json::json!({"agentType":"general-purpose","description":"서브만","toolUseId":"m-ag-S","spawnDepth":1})),
+            [prompt(Some("aS"), "only"), edit(Some("aS"), "s-e1", "/w/s.ts", "s1\n", "s2\n")].concat(),
+        );
+        agent("aN", None, [prompt(Some("aN"), "old"), edit(Some("aN"), "n-e1", "/w/n.ts", "n1\n", "n2\n")].concat());
+        f
+    }
+
+    /// 턴 조회 — `claude_change_items` 의 턴 갈래와 같은 차례.
+    fn turn_lookup(f: &Fixture, n: u64) -> Result<ChangeItems, &'static str> {
+        let rec = read_transcript("/w", SID, &f.main()).unwrap();
+        let metas = read_agent_metas(&f.sub());
+        let turns = agent_turns(&rec.items, &metas);
+        let unattributed_agents = turns.values().filter(|t| t.is_none()).count();
+        let mut agents = std::collections::BTreeMap::new();
+        for (aid, t) in &turns {
+            if *t == Some(n) {
+                let sub = read_transcript("/w", aid, &f.sub().join(format!("agent-{aid}.jsonl"))).unwrap();
+                agents.insert(aid.clone(), sub.items);
+            }
+        }
+        Ok(ChangeItems { items: assemble_turn(&rec, n, &metas, &agents)?, unattributed_agents })
+    }
+    fn rows(c: &ChangeItems) -> Vec<(String, Option<String>)> {
+        c.items.iter().map(|i| (i.tool_call_id.clone(), i.agent.clone())).collect()
+    }
+    fn row(id: &str, agent: Option<&str>) -> (String, Option<String>) {
+        (id.to_string(), agent.map(str::to_string))
+    }
+
+    #[test]
+    fn a_recorded_turn_lists_main_and_subagent_edits_in_spawn_order_nested_two_deep() {
+        let f = session_dir();
+        let got = turn_lookup(&f, 1).unwrap();
+        assert_eq!(
+            rows(&got),
+            [
+                row("m-e1", None),
+                row("a-e1", Some("aA")),
+                row("b-e1", Some("aB")), // 중첩 2단 — A 의 a-ag-B 바로 뒤
+                row("a-e2", Some("aA")),
+                row("f-e1", Some("aF")), // fork 의 재기록(m-e1) 은 빠지고 자기 수정만
+                row("m-e2", None),
+            ]
+        );
+        assert_eq!(got.items[1].agent_label.as_deref(), Some("구현 A"));
+        assert_eq!(got.items[2].agent_label.as_deref(), Some("중첩 B"));
+        // 조각은 그 호출의 문자열 그대로.
+        assert_eq!(got.items[2].diffs[0].old_text.as_deref(), Some("c1\n"));
+        assert_eq!(got.items[2].diffs[0].new_text, "c2\n");
+    }
+
+    #[test]
+    fn a_fork_replaying_its_parents_tool_use_does_not_make_that_edit_its_own_or_list_it_twice() {
+        let f = session_dir();
+        let got = turn_lookup(&f, 1).unwrap();
+        let m_e1: Vec<_> = got.items.iter().filter(|i| i.tool_call_id == "m-e1").collect();
+        assert_eq!(m_e1.len(), 1, "{:?}", rows(&got));
+        assert_eq!(m_e1[0].agent, None, "the replayed call stays the session's own edit");
+        let mut ids: Vec<&str> = got.items.iter().map(|i| i.tool_call_id.as_str()).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "a tool call id appears once");
+    }
+
+    #[test]
+    fn a_recorded_turn_whose_edits_are_only_a_subagents_lists_them() {
+        let f = session_dir();
+        assert_eq!(rows(&turn_lookup(&f, 3).unwrap()), [row("s-e1", Some("aS"))]);
+    }
+
+    #[test]
+    fn a_recorded_turn_counts_the_agent_records_it_could_not_place() {
+        let f = session_dir();
+        // aN has no meta — counted, and its edit appears in no turn.
+        for n in 1..=4 {
+            let got = turn_lookup(&f, n).unwrap();
+            assert_eq!(got.unattributed_agents, 1, "turn {n}");
+            assert!(got.items.iter().all(|i| i.tool_call_id != "n-e1"));
+        }
+    }
+
+    #[test]
+    fn a_recorded_turn_without_edits_is_empty_and_an_unknown_turn_is_an_error() {
+        let f = session_dir();
+        assert!(turn_lookup(&f, 2).unwrap().items.is_empty(), "read-only turn");
+        assert!(turn_lookup(&f, 4).unwrap().items.is_empty(), "no-tool turn");
+        assert_eq!(turn_lookup(&f, 9).err(), Some("Turn not found in the transcript"));
+    }
+
+    #[test]
+    fn an_item_is_found_in_its_own_transcript_and_a_subagents_item_only_in_the_agents() {
+        let f = session_dir();
+        let main = read_transcript("/w", SID, &f.main()).unwrap();
+        let got = select_item(&main, "m-e2").unwrap();
+        assert_eq!(got[0].diffs[0].old_text.as_deref(), Some("let a = 2;\n"));
+        assert_eq!(got[0].turn, 1);
+        // A subagent's edit is not in the session's transcript: asking there is an error,
+        // asking the agent's transcript finds it.
+        assert!(select_item(&main, "b-e1").is_err());
+        let b = read_transcript("/w", "aB", &f.sub().join("agent-aB.jsonl")).unwrap();
+        let got = select_item(&b, "b-e1").unwrap();
+        assert_eq!((got[0].diffs[0].path.to_str(), got[0].diffs[0].new_text.as_str()), (Some("/w/c.ts"), "c2\n"));
+        assert_eq!(select_item(&main, "gone"), Err("Timeline item not found in the transcript"));
+    }
+
+    #[test]
+    fn the_answer_carries_only_the_fragments_not_the_records_other_bodies() {
+        let f = session_dir();
+        let main = read_transcript("/w", SID, &f.main()).unwrap();
+        let item = ChangeItems { items: select_item(&main, "m-e1").unwrap(), unattributed_agents: 0 };
+        let turn = turn_lookup(&f, 1).unwrap();
+        for answer in [serde_json::to_value(&item).unwrap(), serde_json::to_value(&turn).unwrap()] {
+            let text = answer.to_string();
+            assert!(!text.contains("SECRET"), "a body leaked: {text}");
+            for it in answer["items"].as_array().unwrap() {
+                let mut keys: Vec<&str> = it.as_object().unwrap().keys().map(String::as_str).collect();
+                keys.sort();
+                keys.retain(|k| !matches!(*k, "agent" | "agent_label"));
+                assert_eq!(keys, ["diffs", "seq", "title", "tool_call_id", "turn"]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_id_that_could_leave_the_record_folder_is_not_a_safe_id() {
+        // The command's guard for `uuid` and `agent_id` (both become path pieces).
+        for bad in ["../x", "..", "a/b", "a\\b", "", "agent-a.jsonl"] {
+            assert!(!core_lib::snapshot::is_safe_uuid(bad), "{bad:?}");
+        }
+        assert!(core_lib::snapshot::is_safe_uuid(SID));
+        assert!(core_lib::snapshot::is_safe_uuid("a92241e43e1eadad4"));
+    }
+
+    /// 결함 재현(고치지 않음 — 보고): 워크플로가 띄운 서브에이전트의 기록은
+    /// `subagents/workflows/wf_<id>/agent-<id>.{jsonl,meta.json}` 에 있다(실측: 메타 6,129개 중
+    /// 214개, 전부 workflow-subagent). `read_agent_metas` 는 `subagents/` 한 층만 읽으므로
+    /// 이 기록은 귀속되지도, "빠졌다"고 세어지지도 않는다 — 무음 유실.
+    #[test]
+    #[ignore = "결함 재현 — workflows/ 아래 서브에이전트 기록이 빠진 수에 들지 않는다(T04 테스트 워커 보고)"]
+    fn a_workflow_agents_record_is_counted_as_left_out_when_it_cannot_be_placed() {
+        let f = session_dir();
+        let wf = f.sub().join("workflows").join("wf_0a1b2c3d-e4f");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(wf.join("agent-aW.jsonl"), edit(Some("aW"), "w-e1", "/w/w.ts", "w1\n", "w2\n")).unwrap();
+        std::fs::write(wf.join("agent-aW.meta.json"), r#"{"agentType":"workflow-subagent","spawnDepth":1}"#).unwrap();
+        // aN (no meta) + aW (workflow) — both are records the turn could not place.
+        assert_eq!(turn_lookup(&f, 1).unwrap().unattributed_agents, 2);
+    }
 }
