@@ -110,12 +110,34 @@ describe("N1 — 🤖 리뷰 beside a restored old commit-diff tab", () => {
 
 describe("N3 — the sidebar sends its requests to the surface the history was opened from", () => {
   it("opened from the secondary surface: 커밋 리뷰 goes to the secondary slot", async () => {
-    useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary", rootIsRepo: true } });
+    const secondary = { panels: [], getPanel: () => undefined } as unknown as DockviewApi;
+    registerSurface("secondary", secondary);
+    try {
+      useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary", rootIsRepo: true } });
+      await mount();
+      await act(async () => button("커밋 리뷰").click());
+      const s = useAppStore.getState();
+      expect(s.diffRequest.secondary).toMatchObject({ cwd: "/r", scope: { kind: "commit", hash: C } });
+      expect(s.diffRequest.primary).toBeNull();
+    } finally {
+      unregisterSurface("secondary", secondary);
+    }
+  });
+
+  it("W5 — after the secondary surface that opened it has closed, its requests go to the primary", async () => {
+    // No secondary dock registered: the surface is gone (its slots were cleared).
+    useAppStore.setState({
+      gitHistory: { root: "/r", commit: C, surfaceId: "secondary", rootIsRepo: true },
+      viewerRequest: { primary: null, secondary: null },
+    });
     await mount();
+    // The top file still opens — in the primary dock.
+    expect(useAppStore.getState().viewerRequest.primary?.sources[0]).toMatchObject({ kind: "commit", path: "a.ts" });
+    expect(useAppStore.getState().viewerRequest.secondary).toBeNull();
     await act(async () => button("커밋 리뷰").click());
     const s = useAppStore.getState();
-    expect(s.diffRequest.secondary).toMatchObject({ cwd: "/r", scope: { kind: "commit", hash: C } });
-    expect(s.diffRequest.primary).toBeNull();
+    expect(s.diffRequest.primary).toMatchObject({ cwd: "/r", scope: { kind: "commit", hash: C } });
+    expect(s.diffRequest.secondary).toBeNull();
   });
 
   it("opened from the secondary surface: 🤖 리뷰 opens tab and session there, beside that dock's tab", async () => {

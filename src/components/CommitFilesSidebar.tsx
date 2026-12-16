@@ -52,9 +52,15 @@ export function CommitFilesSidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const root = gitHistory?.root ?? "";
   const commit = gitHistory?.commit ?? "";
-  // The surface whose Git panel opened this history — both review buttons open
-  // there (a store value from before the field existed reads as primary).
-  const surfaceId = gitHistory?.surfaceId ?? "primary";
+  // The surface whose Git panel opened this history — its files and both review
+  // buttons open there (a store value from before the field existed reads as
+  // primary). If that secondary surface has closed since, no dock is left to take
+  // the request — send it to the primary instead. Read when sending (a surface
+  // closing does not re-render this sidebar).
+  const target = (): "primary" | "secondary" => {
+    const opened = gitHistory?.surfaceId ?? "primary";
+    return opened === "secondary" && !surfaceDock("secondary") ? "primary" : opened;
+  };
   // A review's id needs the repository root; a history opened before the Git
   // panel knew it carries the folder instead — no review from it (N4).
   const canReview = gitHistory?.rootIsRepo !== false;
@@ -64,13 +70,13 @@ export function CommitFilesSidebar() {
     setActivePath(path);
     requestViewer(
       { sources: [{ kind: "commit", root: r, commit: c, path }], ...(focus ? { focus } : {}) },
-      surfaceId,
+      target(),
     );
   };
   /** Close the history view — and the preview tab if it shows this commit's file
    * (the overlay used to close with it). A pinned commit-file tab stays. */
   const closeGitHistory = () => {
-    closePreview(surfaceDock(surfaceId), (s) => s.kind === "commit" && s.root === root && s.commit === commit);
+    closePreview(surfaceDock(target()), (s) => s.kind === "commit" && s.root === root && s.commit === commit);
     closeGitHistoryStore();
   };
   // Load the commit's changed files; auto-open the top one into the file view, and
@@ -146,9 +152,10 @@ export function CommitFilesSidebar() {
     // the tab `diffTabId` names — the same function the dock uses to pick the tab
     // it opens or activates (an old layout's commit-diff tab included), so the two
     // can never disagree. Close the history view.
-    // 사이드바 자체는 앱-전역 덮개지만, 요청은 이 히스토리를 연 표면(surfaceId)의
-    // dock 으로 보낸다 — 리뷰 탭과 세션이 그 표면에 나란히 열린다.
+    // 사이드바는 앱에 하나지만, 요청은 이 히스토리를 연 표면(target)의 dock 으로
+    // 보낸다 — 리뷰 탭과 세션이 그 표면에 나란히 열린다.
     const review = commitReview(root, commit);
+    const surfaceId = target();
     requestDiff(review, surfaceId);
     requestClaudeOpen(
       {
@@ -179,7 +186,7 @@ export function CommitFilesSidebar() {
           title={canReview ? "이 커밋의 바뀐 파일을 리뷰 탭에서 이어 보기" : NO_ROOT}
           disabled={!canReview}
           onClick={() => {
-            requestDiff(commitReview(root, commit), surfaceId);
+            requestDiff(commitReview(root, commit), target());
             closeGitHistory();
           }}
         >

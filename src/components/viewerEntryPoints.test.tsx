@@ -289,17 +289,23 @@ describe("⑥ commit file (commit-files sidebar)", () => {
   const commitSource = (path: string) => ({ kind: "commit", root: "/r", commit: C, path });
 
   it("opens the top file in the preview of the history's surface; ↑/↓ browse it with focus on the list", async () => {
+    const secondary = { panels: [], getPanel: () => undefined } as unknown as DockviewApi;
+    registerSurface("secondary", secondary);
     useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "secondary", rootIsRepo: true } });
-    await mount(<CommitFilesSidebar />);
-    expect(slot("secondary")).toEqual({ sources: [commitSource("x.ts")] });
-    const list = host.querySelector<HTMLElement>(".commit-files")!;
-    expect(document.activeElement).toBe(list);
-    await key(list, { key: "ArrowDown" });
-    expect(slot("secondary")).toEqual({ sources: [commitSource("y.ts")] });
-    expect(document.activeElement).toBe(list);
-    expect(host.querySelector(".commit-file-row.sel")?.getAttribute("title")).toBe("y.ts");
-    await key(list, { key: "ArrowRight", ctrlKey: true });
-    expect(slot("secondary")).toEqual({ sources: [commitSource("y.ts")], focus: true });
+    try {
+      await mount(<CommitFilesSidebar />);
+      expect(slot("secondary")).toEqual({ sources: [commitSource("x.ts")] });
+      const list = host.querySelector<HTMLElement>(".commit-files")!;
+      expect(document.activeElement).toBe(list);
+      await key(list, { key: "ArrowDown" });
+      expect(slot("secondary")).toEqual({ sources: [commitSource("y.ts")] });
+      expect(document.activeElement).toBe(list);
+      expect(host.querySelector(".commit-file-row.sel")?.getAttribute("title")).toBe("y.ts");
+      await key(list, { key: "ArrowRight", ctrlKey: true });
+      expect(slot("secondary")).toEqual({ sources: [commitSource("y.ts")], focus: true });
+    } finally {
+      unregisterSurface("secondary", secondary);
+    }
   });
 
   it("Esc closes the history and the preview of its file", async () => {
