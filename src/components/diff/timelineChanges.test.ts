@@ -147,6 +147,13 @@ describe("loadChangeItems — read by address", () => {
     );
   });
 
+  it("subagent records that could not be read are said, with the reason", async () => {
+    reject("Read subagent records: permission denied");
+    await expect(loadChangeItems("/w", { kind: "turn", session: SID, turn: 5 })).rejects.toThrow(
+      "서브에이전트 기록을 읽지 못했습니다 — permission denied",
+    );
+  });
+
   it("any other failure keeps its own message", async () => {
     reject("disk on fire");
     await expect(loadChangeItems("/w", { kind: "item", session: SID, toolCallId: "t" })).rejects.toThrow(

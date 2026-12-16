@@ -130,6 +130,8 @@ export async function loadChangeItems(project: string, scope: TimelineScope): Pr
     });
   } catch (e) {
     const msg = errText(e, "수정 내용을 가져오지 못했습니다");
+    const unreadable = /^Read subagent records: (.*)$/.exec(msg);
+    if (unreadable) throw new Error(`서브에이전트 기록을 읽지 못했습니다 — ${unreadable[1]}`);
     throw new Error(LOOKUP_ERRORS[msg] ?? msg);
   }
 }

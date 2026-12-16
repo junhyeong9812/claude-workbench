@@ -293,14 +293,22 @@ struct AgentMeta {
     label: Option<String>,
 }
 
-/// `subagents/` 의 에이전트 전사마다 그 meta(없거나 읽지 못하면 None).
-fn read_agent_metas(sub_dir: &std::path::Path) -> std::collections::BTreeMap<String, Option<AgentMeta>> {
+/// `subagents/` 의 에이전트 전사마다 그 meta(meta 파일이 없거나 깨졌으면 None —
+/// "귀속할 수 없음"으로 센다).
+///
+/// 폴더가 **없으면** 서브에이전트가 없는 세션이다(빈 맵). 폴더나 그 항목을 **읽지
+/// 못하면** 오류다 — 빈 맵으로 두면 그 턴의 서브에이전트 수정이 소리 없이 빠진다.
+fn read_agent_metas(
+    sub_dir: &std::path::Path,
+) -> std::io::Result<std::collections::BTreeMap<String, Option<AgentMeta>>> {
     let mut out = std::collections::BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(sub_dir) else {
-        return out;
+    let entries = match std::fs::read_dir(sub_dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
     };
-    for entry in entries.flatten() {
-        let f = entry.path();
+    for entry in entries {
+        let f = entry?.path();
         let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
         let Some(aid) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl")) else {
             continue;
@@ -314,7 +322,7 @@ fn read_agent_metas(sub_dir: &std::path::Path) -> std::collections::BTreeMap<Str
             });
         out.insert(aid.to_string(), meta);
     }
-    out
+    Ok(out)
 }
 
 /// 에이전트마다 그것이 속한 본 세션의 턴 (순수). 부모 체인(`parent`)을 따라 올라가
@@ -599,7 +607,10 @@ fn change_items_in(
         (None, Some(n)) => n,
         (None, None) => unreachable!("checked above"),
     };
-    let metas = sub_dir.as_deref().map(read_agent_metas).unwrap_or_default();
+    let metas = match sub_dir.as_deref() {
+        Some(d) => read_agent_metas(d).map_err(|e| io_message("Read subagent records", &e))?,
+        None => Default::default(),
+    };
     let turns = agent_turns(&rec.items, &metas);
     let unattributed_agents = turns.values().filter(|t| t.is_none()).count();
     let mut agents = std::collections::BTreeMap::new();
@@ -865,7 +876,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("agent-old.jsonl"), "").unwrap(); // no meta (older CLI)
-        let m = read_agent_metas(&dir);
+        let m = read_agent_metas(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(m.len(), 3);
         assert_eq!(m["a1"], meta("toolu_1", None, "구현"));
@@ -1174,7 +1185,7 @@ mod tests {
     fn a_turn_never_takes_an_agent_of_another_turn_even_when_handed_one() {
         let f = session_dir();
         let rec = read_transcript("/w", SID, &f.main()).unwrap();
-        let metas = read_agent_metas(&f.sub());
+        let metas = read_agent_metas(&f.sub()).unwrap();
         // aS belongs to turn 3 — handed to turn 1 it must still stay out.
         let mut agents = BTreeMap::new();
         for aid in ["aA", "aB", "aF", "aS"] {
@@ -1212,5 +1223,27 @@ mod tests {
         ] {
             assert!(change_items_in(&l, None, || panic!("read for {why}")).is_err(), "{why}");
         }
+    }
+
+    // ---- K1: 서브에이전트 폴더 — 없음(정상)과 읽기 실패(에러)를 가른다 ----
+
+    #[test]
+    fn a_session_without_a_subagent_folder_has_no_agents() {
+        let f = session_dir();
+        std::fs::remove_dir_all(f.sub()).unwrap();
+        let got = turn_lookup(&f, 1).unwrap();
+        assert_eq!(rows(&got), [row("m-e1", None), row("m-e2", None)]);
+        assert_eq!(got.unattributed_agents, 0);
+    }
+
+    #[test]
+    fn an_unreadable_subagent_folder_is_an_error_not_an_empty_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = session_dir();
+        std::fs::set_permissions(f.sub(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let got = turn_lookup(&f, 1);
+        std::fs::set_permissions(f.sub(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = got.expect_err("an unreadable folder must not read as \"no subagents\"");
+        assert!(err.starts_with("Read subagent records"), "{err}");
     }
 }
