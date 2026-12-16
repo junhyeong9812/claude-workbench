@@ -669,3 +669,15 @@ describe("commit file view — behaviour kept from before (spec §2)", () => {
     expect(calls("git_compare_file")[1]).toMatchObject({ right: { kind: "commit", hash: D } });
   });
 });
+
+describe("a caller may name an absent left side (T04 — a timeline Write)", () => {
+  it("the caller's words replace \"새 파일\" in the note and in the empty message; git callers keep it", () => {
+    const pair: ComparePair = { left: { kind: "absent" }, right: { kind: "text", text: "x\n" } };
+    expect(diffContent(pair, "이전 내용 기록 없음")).toMatchObject({ kind: "draw", note: "이전 내용 기록 없음" });
+    expect(diffContent({ ...pair, right: { kind: "text", text: "" } }, "이전 내용 기록 없음")).toEqual({
+      kind: "message",
+      text: "이전 내용 기록 없음 — 내용이 비어 있습니다",
+    });
+    expect(diffContent(pair)).toMatchObject({ note: "새 파일" });
+  });
+});

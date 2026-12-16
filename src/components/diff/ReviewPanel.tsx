@@ -141,7 +141,9 @@ export const FRAGMENT_NOTE =
   "조각 비교 — 이 수정이 바꾼 부분만 보입니다. 줄 번호는 파일의 줄이 아닙니다 · 파일 전체 맥락은 미커밋 리뷰에서";
 /** Says what a Write row's right side is. */
 export const WRITE_NOTE =
-  "Write — 이 호출이 쓴 파일 전체 내용입니다. 이전 내용은 기록에 없어 빈 쪽(새 파일)과 견줍니다";
+  "Write — 이 호출이 쓴 파일 전체 내용입니다. 이전 내용은 기록에 없어 빈 왼쪽과 견줍니다 — 이미 있던 파일을 덮어썼을 수도 있습니다";
+/** The diff view's word for a timeline row's absent left side (not "새 파일"). */
+const NO_PRIOR_TEXT = "이전 내용 기록 없음";
 /**
  * Says what a turn's list had to leave out: subagent records whose turn is
  * unknown (no meta, a broken parent chain, a spawning call not in the session's
@@ -458,6 +460,7 @@ function ChangeDiff({ change, onRefresh }: { change: TimelineChange; onRefresh: 
       pair={pair}
       error={null}
       onRefresh={onRefresh}
+      absentLeftNote={NO_PRIOR_TEXT}
       title={
         <>
           {change.tool} {change.path}

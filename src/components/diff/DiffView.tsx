@@ -16,7 +16,7 @@ export type DiffContent =
       right: string;
       /** One side does not exist — compared against an empty side; or line
        * endings changed too (the editor normalizes them, so it cannot show it). */
-      note: "새 파일" | "삭제된 파일" | typeof EOL_NOTE | null;
+      note: string | null;
     }
   | { kind: "message"; text: string };
 
@@ -46,7 +46,7 @@ function sideText(s: FileSide): string {
  * view could not compare (missing, binary, over a limit), and an explicit
  * "변경 없음" when both sides are equal. Pure — tested.
  */
-export function diffContent(pair: ComparePair): DiffContent {
+export function diffContent(pair: ComparePair, absentLeftNote = "새 파일"): DiffContent {
   const { left, right } = pair;
   const both = `왼쪽(이전): ${sideText(left)} · 오른쪽(이후): ${sideText(right)}`;
   if (left.kind === "too_large" || right.kind === "too_large")
@@ -57,7 +57,7 @@ export function diffContent(pair: ComparePair): DiffContent {
     return { kind: "message", text: "양쪽 어디에도 파일이 없습니다" };
   const l = left.kind === "text" ? left.text : "";
   const r = right.kind === "text" ? right.text : "";
-  const absentNote = left.kind === "absent" ? "새 파일" : right.kind === "absent" ? "삭제된 파일" : null;
+  const absentNote = left.kind === "absent" ? absentLeftNote : right.kind === "absent" ? "삭제된 파일" : null;
   if (absentNote && l === "" && r === "")
     return { kind: "message", text: `${absentNote} — 내용이 비어 있습니다` };
   if (!absentNote && l === r) return { kind: "message", text: "변경 없음 — 두 쪽 내용이 같습니다" };
@@ -97,6 +97,9 @@ export interface DiffViewProps {
   onRefresh: () => void;
   /** Left end of the toolbar (e.g. the panel title). */
   title?: ReactNode;
+  /** What an absent left side means to this caller — "새 파일" (git) unless said
+   * otherwise. A timeline Write has no prior text recorded, which is not a new file. */
+  absentLeftNote?: string;
 }
 
 /**
@@ -106,7 +109,7 @@ export interface DiffViewProps {
  * folded, previous/next change buttons. A pair it cannot draw is described in
  * words ({@link diffContent}). A view, not a panel — callers own fetching.
  */
-export function DiffView({ path, pair, error, onRefresh, title }: DiffViewProps) {
+export function DiffView({ path, pair, error, onRefresh, title, absentLeftNote }: DiffViewProps) {
   const layout = useAppStore((s) => s.diffLayout);
   const setLayout = useAppStore((s) => s.setDiffLayout);
   const theme = useAppStore((s) => s.theme);
@@ -114,7 +117,7 @@ export function DiffView({ path, pair, error, onRefresh, title }: DiffViewProps)
   /** The editor the change buttons move in (the right side in `split`). */
   const navRef = useRef<EditorView | null>(null);
 
-  const content = pair ? diffContent(pair) : null;
+  const content = pair ? diffContent(pair, absentLeftNote) : null;
   const draw = content?.kind === "draw" ? content : null;
 
   useEffect(() => {

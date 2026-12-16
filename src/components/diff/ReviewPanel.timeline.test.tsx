@@ -138,6 +138,19 @@ describe("an edit item", () => {
     expect(sides()).toEqual(["", "# newbody"]);
   });
 
+  it("a Write is not called a new file — the file may have existed; its prior text is just not recorded", async () => {
+    answer([TURN_ITEMS[1]]);
+    await mount({ kind: "item", session: SID, toolCallId: "t-write" });
+    expect(host.querySelector(".diff-view-note")?.textContent).toBe("이전 내용 기록 없음");
+    expect(host.textContent).not.toContain("새 파일");
+  });
+
+  it("an empty Write says its prior text is not recorded, not that a new file is empty", async () => {
+    answer([edit("t-empty", 1, "/w/e.txt", null, "")]);
+    await mount({ kind: "item", session: SID, toolCallId: "t-empty" });
+    expect(host.querySelector(".diff-view-msg")?.textContent).toBe("이전 내용 기록 없음 — 내용이 비어 있습니다");
+  });
+
   it("a subagent's item is read from that agent's transcript", async () => {
     answer([TURN_ITEMS[0]]);
     await mount({ ...ITEM, agent: "a0b1c2" } as ReviewScope);
