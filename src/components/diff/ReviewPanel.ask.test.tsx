@@ -284,7 +284,20 @@ describe("a git change goes to this surface's Claude session of that repository"
     await mount({ kind: "worktree" });
     await click(ASK);
     expect(injected()).toBeNull();
-    expect(host.querySelector("[role=alert]")?.textContent).toContain("이 프로젝트에 열린 Claude 세션이 없습니다");
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("이 표면에 이 저장소의 Claude 세션이 열려 있지 않습니다");
+  });
+
+  it("a session of this repository only on the other surface: says it looked at this surface only — nothing injected", async () => {
+    dock([claude("claude-m-3", "x1", "/elsewhere")]);
+    dock([claude("claude-s-1", OTHER, "/r")], "secondary");
+    worktree();
+    await mount({ kind: "worktree" });
+    await click(ASK);
+    expect(injected()).toBeNull();
+    const said = host.querySelector("[role=alert]")?.textContent ?? "";
+    expect(said).toContain("이 표면에 이 저장소의 Claude 세션이 열려 있지 않습니다");
+    expect(said).toContain("다른 표면의 세션은 보지 않습니다");
+    expect(said).not.toContain("이 프로젝트에 열린 Claude 세션이 없습니다");
   });
 
   it("several sessions: does not pick one — the user chooses, then it fills that one", async () => {
@@ -293,7 +306,7 @@ describe("a git change goes to this surface's Claude session of that repository"
     await mount({ kind: "worktree" });
     await click(ASK);
     expect(injected()).toBeNull();
-    expect(notes()).toContain("이 저장소에 열린 Claude 세션이 2개입니다");
+    expect(notes()).toContain("이 표면에 열린 이 저장소의 Claude 세션이 2개입니다");
     await click("둘째");
     expect(injected()).toMatchObject({ uuid: OTHER, mode: "fill" });
     expect(recallArea("claude-m-2")).toBe("term");
@@ -413,7 +426,7 @@ describe("more of where it goes, and one ask at a time (test worker)", () => {
     await mount({ kind: "worktree" });
     await click(ASK);
     expect(injected()).toBeNull();
-    expect(host.querySelector("[role=alert]")?.textContent).toContain("이 프로젝트에 열린 Claude 세션이 없습니다");
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("이 표면에 이 저장소의 Claude 세션이 열려 있지 않습니다");
   });
 
   it("while a fill is pending the button is off, and clicking again makes no second request", async () => {

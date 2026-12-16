@@ -842,7 +842,7 @@ function AskNoteLine({
     case "choose":
       return (
         <div className="diff-review-msg" role="group" aria-label="채울 세션 고르기">
-          이 저장소에 열린 Claude 세션이 {note.sessions.length}개입니다 — 어느 세션에 채울까요?
+          이 표면에 열린 이 저장소의 Claude 세션이 {note.sessions.length}개입니다 — 어느 세션에 채울까요?
           {note.sessions.map((s) => (
             <button key={s.uuid} className="git-btn" title={s.uuid} onClick={() => onChoose(s)}>
               {s.label}
@@ -864,7 +864,8 @@ function AskNoteLine({
     case "none":
       return (
         <div className="diff-review-msg diff-review-err" role="alert">
-          이 프로젝트에 열린 Claude 세션이 없습니다 — 채우지 못했습니다
+          {/* A git change looks at this tab's surface only (askTarget) — say that range. */}
+          이 표면에 이 저장소의 Claude 세션이 열려 있지 않습니다(다른 표면의 세션은 보지 않습니다) — 채우지 못했습니다
           {close()}
         </div>
       );
