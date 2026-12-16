@@ -616,6 +616,8 @@ fn change_items_in(
     check_address(a)?;
     // 서브에이전트 전사가 있는 곳(본 세션 전사가 있을 때만).
     let sub_dir = jsonl.map(|j| j.with_extension("").join("subagents"));
+    // 에이전트 id 로 연 항목은 누가 한 수정인지 응답에 싣는다(그 에이전트의 설명).
+    let mut agent_label = None;
     let rec = if let Some(aid) = a.agent_id {
         let dir = sub_dir.as_ref().ok_or("Session transcript not found")?;
         let mut path = dir.join(format!("agent-{aid}.jsonl"));
@@ -626,6 +628,10 @@ fn change_items_in(
                 .remove(aid)
                 .ok_or("Subagent transcript not found")?;
         }
+        agent_label = std::fs::read_to_string(path.with_file_name(format!("agent-{aid}.meta.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("description").and_then(serde_json::Value::as_str).map(str::to_string));
         read_transcript(a.project, aid, &path).map_err(|e| io_message("Read subagent transcript", &e))?
     } else if let Some(path) = jsonl {
         read_transcript(a.project, a.uuid, path).map_err(|e| io_message("Read transcript", &e))?
@@ -634,7 +640,11 @@ fn change_items_in(
     };
     let n = match (a.tool_call_id, a.turn) {
         (Some(id), _) => {
-            let items = select_item(&rec, id)?;
+            let mut items = select_item(&rec, id)?;
+            for it in &mut items {
+                it.agent = a.agent_id.map(str::to_string);
+                it.agent_label = agent_label.clone();
+            }
             return Ok(ChangeItems { items, unattributed_agents: 0 });
         }
         (None, Some(n)) => n,
@@ -1308,5 +1318,19 @@ mod tests {
         let a = Lookup { project: "/w", uuid: SID, agent_id: Some("aW"), tool_call_id: Some("aW-e1"), turn: None };
         let got = change_items_in(&a, Some(&f.main()), || Ok(None)).unwrap();
         assert_eq!(got.items[0].diffs[0].new_text, "w2\n");
+    }
+
+    // ---- K6: 서브에이전트 항목을 항목으로 열어도 누가 한 수정인지 싣는다 ----
+
+    #[test]
+    fn a_subagents_item_opened_by_itself_says_whose_it_is() {
+        let f = session_dir();
+        let a = Lookup { project: "/w", uuid: SID, agent_id: Some("aB"), tool_call_id: Some("b-e1"), turn: None };
+        let got = change_items_in(&a, Some(&f.main()), || Ok(None)).unwrap();
+        assert_eq!((got.items[0].agent.as_deref(), got.items[0].agent_label.as_deref()), (Some("aB"), Some("중첩 B")));
+        // The session's own item stays unattributed to any agent.
+        let m = Lookup { agent_id: None, tool_call_id: Some("m-e1"), ..a };
+        let got = change_items_in(&m, Some(&f.main()), || Ok(None)).unwrap();
+        assert_eq!(got.items[0].agent, None);
     }
 }
