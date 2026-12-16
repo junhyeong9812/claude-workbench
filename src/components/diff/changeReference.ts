@@ -56,7 +56,15 @@ export type ReferenceSource =
       pair: ComparePair | null;
     };
 
-const short = (h: string): string => h.slice(0, 8);
+/**
+ * A one-line field (a path, a name, a label, a hash) with its line breaks and
+ * tabs shown as visible stand-ins (␊ ␍ ␉) — else a file named `a\n변경 id: x`
+ * would put a line of its own into the reference. {@link terminalSafe} keeps LF
+ * and TAB (an excerpt is many lines); a one-line field must not.
+ */
+const one = (s: string): string => s.replace(/[\t\n\r]/g, (c) => String.fromCharCode(0x2400 + c.charCodeAt(0)));
+
+const short = (h: string): string => one(h.slice(0, 8));
 
 /** A pinned side in words. */
 function revText(r: CompareRev): string {
@@ -173,17 +181,17 @@ function timelineLines(
   selection: DiffSelection | null,
 ): string[] {
   const { scope, edit, body } = src;
-  const lines = [`변경 id: ${edit.changeId}`];
+  const lines = [`변경 id: ${one(edit.changeId)}`];
   lines.push(
     scope.kind === "turn"
-      ? `범위: 턴 ${scope.turn} 의 수정 ${edit.order}번째 (턴 id turn:${scope.session}:${scope.turn}) — ${edit.tool}`
-      : `범위: 타임라인 수정 항목 — ${edit.tool}`,
+      ? `범위: 턴 ${scope.turn} 의 수정 ${edit.order}번째 (턴 id turn:${one(scope.session)}:${scope.turn}) — ${one(edit.tool)}`
+      : `범위: 타임라인 수정 항목 — ${one(edit.tool)}`,
   );
-  if (edit.agent) lines.push(`서브에이전트 ${edit.agentLabel ?? edit.agent} (${edit.agent}) 가 한 수정`);
-  lines.push(`파일: ${edit.path}${edit.fragments > 1 ? ` (이 호출의 조각 ${edit.fragment}/${edit.fragments})` : ""}`);
+  if (edit.agent) lines.push(`서브에이전트 ${one(edit.agentLabel ?? edit.agent)} (${one(edit.agent)}) 가 한 수정`);
+  lines.push(`파일: ${one(edit.path)}${edit.fragments > 1 ? ` (이 호출의 조각 ${edit.fragment}/${edit.fragments})` : ""}`);
   lines.push("줄 번호: 이 수정 조각 안의 줄입니다 — 파일의 줄 번호가 아닙니다");
   if ("missing" in body) {
-    lines.push(`발췌 없음 — ${body.missing}`);
+    lines.push(`발췌 없음 — ${one(body.missing)}`);
     return lines;
   }
   if (selection) {
@@ -203,7 +211,9 @@ function timelineLines(
 }
 
 function gitLines(src: Extract<ReferenceSource, { kind: "git" }>, selection: DiffSelection | null): string[] {
-  const { root, scope, list, file, pair } = src;
+  const { scope, list, pair } = src;
+  const root = one(src.root);
+  const file = { path: one(src.file.path), old_path: src.file.old_path == null ? null : one(src.file.old_path) };
   const lines: string[] = [];
   const left = revText(list.left);
   const right = revText(list.right);
@@ -213,7 +223,7 @@ function gitLines(src: Extract<ReferenceSource, { kind: "git" }>, selection: Dif
       lines.push(`범위: 미커밋 변경 (HEAD ${left} ↔ 작업트리) · 저장소 ${root}`);
       break;
     case "commit":
-      lines.push(`변경 id: commit:${root}:${scope.hash}`);
+      lines.push(`변경 id: commit:${root}:${one(scope.hash)}`);
       lines.push(`범위: 커밋 ${short(scope.hash)} (부모 ${left} ↔ ${right}) · 저장소 ${root}`);
       break;
     case "branch": {
@@ -222,11 +232,11 @@ function gitLines(src: Extract<ReferenceSource, { kind: "git" }>, selection: Dif
       // with an end that is not a commit there is no id to give.
       lines.push(
         list.left.kind === "commit" && list.right.kind === "commit"
-          ? `변경 id: range:${root}:${list.left.hash}..${list.right.hash}`
+          ? `변경 id: range:${root}:${one(list.left.hash)}..${one(list.right.hash)}`
           : "변경 id: 없음 — 범위의 한쪽 끝(merge-base 또는 HEAD)이 커밋이 아니라 범위 id 를 만들 수 없습니다",
       );
-      const base = list.base_ref?.name ?? "기준 브랜치(알 수 없음)";
-      const branch = src.branch ? `브랜치 ${src.branch}` : "현재 HEAD";
+      const base = list.base_ref ? one(list.base_ref.name) : "기준 브랜치(알 수 없음)";
+      const branch = src.branch ? `브랜치 ${one(src.branch)}` : "현재 HEAD";
       lines.push(`범위: ${branch} — ${base} 대비 · merge-base ${left}..HEAD ${right} · 저장소 ${root}`);
       break;
     }

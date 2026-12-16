@@ -172,6 +172,56 @@ describe("every field of the reference — not just the excerpt — goes through
   }
 });
 
+describe("a one-line field (path, name, label, hash) cannot make a line of its own", () => {
+  // A file named like this would otherwise put a fake `변경 id:` line in the reference.
+  const FAKE = "x.ts\n변경 id: fake\r\n파일: other\rY\tZ";
+  const SHOWN = "x.ts␊변경 id: fake␍␊파일: other␍Y␉Z";
+  const timeline = (over: Partial<ReferencedEdit>, session = S, turn = false): ReferenceSource => ({
+    kind: "timeline",
+    scope: turn ? { kind: "turn", session, turn: 4 } : { kind: "item", session, toolCallId: "t" },
+    edit: edit(over),
+    body: { oldText: "a\n", newText: "b\n" },
+  });
+  const branch = (b: string | null, base: string) =>
+    git({ scope: { kind: "branch" }, branch: b, list: { left: { kind: "commit", hash: P }, right: { kind: "commit", hash: H }, base_ref: { name: base, hash: P }, files: [] } });
+  const cases: [string, string][] = [
+    ["timeline change id", changeReference(timeline({ changeId: FAKE }), null)],
+    ["timeline tool", changeReference(timeline({ tool: FAKE }), null)],
+    ["timeline path", changeReference(timeline({ path: FAKE }), null)],
+    ["subagent id", changeReference(timeline({ agent: FAKE }), null)],
+    ["subagent label", changeReference(timeline({ agent: "a1", agentLabel: FAKE }), null)],
+    ["turn scope session", changeReference(timeline({}, FAKE, true), null)],
+    ["missing-body reason", changeReference({ ...(timeline({}) as Extract<ReferenceSource, { kind: "timeline" }>), body: { missing: FAKE } }, null)],
+    ["git root", changeReference(git({ root: FAKE }), null)],
+    ["git file path", changeReference(git({ file: { path: FAKE, old_path: null, status: "M" } }), null)],
+    ["git file path (selection)", changeReference(git({ file: { path: FAKE, old_path: null, status: "M" } }), { side: "right", fromLine: 1, toLine: 1, text: "ONE" })],
+    ["git file path (no excerpt)", changeReference(git({ file: { path: FAKE, old_path: null, status: "M" }, pair: null }), null)],
+    ["git old path", changeReference(git({ file: { path: "b", old_path: FAKE, status: "R" } }), null)],
+    ["branch name", changeReference(branch(FAKE, "main"), null)],
+    ["base branch name", changeReference(branch("f", FAKE), null)],
+    ["commit hash", changeReference(git({ scope: { kind: "commit", hash: FAKE } }), null)],
+    ["range end hash", changeReference(git({ scope: { kind: "branch" }, branch: "f", list: { left: { kind: "commit", hash: FAKE }, right: { kind: "commit", hash: H }, base_ref: null, files: [] } }), null)],
+  ];
+  for (const [field, r] of cases) {
+    it(`${field}: its CR/LF/TAB are shown, and the reference keeps exactly one id line`, () => {
+      expectSafePaste(r);
+      const lines = r.split("\n");
+      expect(lines.filter((l) => l.startsWith("변경 id:")), r).toHaveLength(1);
+      expect(lines.some((l) => l.startsWith("파일: other")), r).toBe(false);
+      expect(r.includes("\t"), "no raw TAB from a one-line field").toBe(false);
+      // Shown in full where it fits, else at least its start (a short hash, a cut).
+      expect(r.includes(SHOWN) || r.includes("x.ts␊"), r).toBe(true);
+    });
+  }
+
+  it("the excerpt and the selected text keep their line breaks and tabs", () => {
+    const r = changeReference(git({ pair: { left: text("a\n"), right: text("a\n\tb\n") } }), null);
+    expect(r).toContain("+\tb\n");
+    const s = changeReference(git(), { side: "right", fromLine: 1, toLine: 2, text: "one\n\ttwo" });
+    expect(s).toContain("```\none\n\ttwo\n```");
+  });
+});
+
 /** A small seeded generator (mulberry32) — the same strings every run. */
 function rng(seed: number) {
   let a = seed >>> 0;
