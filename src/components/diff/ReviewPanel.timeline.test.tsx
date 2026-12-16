@@ -194,7 +194,11 @@ describe("a turn", () => {
   it("says how many subagent records it had to leave out — and nothing when none", async () => {
     answer(TURN_ITEMS, 2);
     await mount(TURN);
-    expect(note()).toContain("서브에이전트 기록 2개(meta 없음)는 빠졌습니다");
+    // The count is session-wide and its reasons vary (no meta, a broken chain, a
+    // spawning call not in this transcript) — the sentence says that, no reason.
+    expect(note()).toContain("어느 턴의 것인지 알 수 없는 서브에이전트 기록 2개는 빠졌습니다");
+    expect(note()).toContain("이 세션 전체에서 센 수입니다");
+    expect(note()).not.toContain("meta 없음");
     answer(TURN_ITEMS, 0);
     await act(async () => button("목록 새로고침").click());
     await flush();

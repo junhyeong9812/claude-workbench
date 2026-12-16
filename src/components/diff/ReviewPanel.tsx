@@ -142,9 +142,14 @@ export const FRAGMENT_NOTE =
 /** Says what a Write row's right side is. */
 export const WRITE_NOTE =
   "Write — 이 호출이 쓴 파일 전체 내용입니다. 이전 내용은 기록에 없어 빈 쪽(새 파일)과 견줍니다";
-/** Says what a turn's list had to leave out: subagent records whose turn is unknown. */
+/**
+ * Says what a turn's list had to leave out: subagent records whose turn is
+ * unknown (no meta, a broken parent chain, a spawning call not in the session's
+ * transcript — the reason is not said because it varies). The backend counts
+ * them over the whole session, not this turn.
+ */
 export const unattributedNote = (n: number): string =>
-  `어느 턴의 것인지 알 수 없는 서브에이전트 기록 ${n}개(meta 없음)는 빠졌습니다 — 이 턴의 것일 수도 있습니다`;
+  `어느 턴의 것인지 알 수 없는 서브에이전트 기록 ${n}개는 빠졌습니다 — 이 세션 전체에서 센 수입니다(이 턴의 것일 수도 있습니다)`;
 
 /**
  * Review tab (dock panel kind `review`): every changed file of one scope —
