@@ -357,3 +357,96 @@ describe("a turn's failures and left-out records are said", () => {
     expect(host.querySelector(".diff-review-msg")?.textContent).toContain("변경 없음");
   });
 });
+
+// ---- K2: a turn's answer holds bodies only up to a budget ----
+
+describe("big edits past the turn's body budget", () => {
+  const BIG: ChangeItem = {
+    tool_call_id: "t-big",
+    turn: 3,
+    seq: 9,
+    title: "Write /w/big.json",
+    diffs: [],
+    agent: "a0b1c2d3",
+    deferred: true,
+    paths: ["/w/big.json"],
+    body_bytes: 6 * 1024 * 1024,
+  };
+  const BIG2: ChangeItem = { ...BIG, tool_call_id: "t-big2", agent: undefined, paths: ["/w/big2.json"] };
+  const BIG_BODY = edit("t-big", 9, "/w/big.json", null, "{\"big\": true}\n");
+  const BIG2_BODY = edit("t-big2", 10, "/w/big2.json", "a\n", "b\n");
+  const BUDGET = 5 * 1024 * 1024;
+
+  /** Turn → [edit, BIG, BIG2]; item → that call's body (or `item(id)`). */
+  function answerBudget(item: (id: string) => ChangeItem[] | Error = (id) => [id === "t-big" ? BIG_BODY : BIG2_BODY]) {
+    invoke.mockImplementation(async (cmd: string, args: { turn: number | null; toolCallId: string | null }) => {
+      if (cmd !== "claude_change_items") throw new Error(`unexpected ${cmd}`);
+      const items = args.turn != null ? [TURN_ITEMS[0], BIG, BIG2] : item(args.toolCallId!);
+      if (items instanceof Error) throw items.message;
+      return { items, unattributed_agents: 0, body_budget: BUDGET };
+    });
+  }
+  const itemLookups = () => lookups().filter((a) => a.turn == null);
+  const pick = (i: number) => act(async () => rows()[i].click());
+
+  it("a deferred call is a row that says it loads when chosen — no ±, no read until then", async () => {
+    answerBudget();
+    await mount(TURN);
+    const r = rows();
+    expect(r).toHaveLength(3);
+    expect(r[1].textContent).toContain("큰 수정 — 고르면 불러옵니다");
+    expect(r[1].querySelector(".diff-review-stat")).toBeNull();
+    expect(r[1].querySelector(".diff-review-file-name")?.textContent).toBe("big.json");
+    expect(itemLookups()).toHaveLength(0);
+  });
+
+  it("choosing it reads that call by address (with its agent) once, and shows it", async () => {
+    answerBudget();
+    await mount(TURN);
+    await pick(1);
+    await flush();
+    expect(itemLookups()).toEqual([{ project: "/w", uuid: SID, agentId: "a0b1c2d3", toolCallId: "t-big", turn: null }]);
+    expect(sides()).toEqual(["", '{"big": true}']);
+    await flush();
+    expect(itemLookups()).toHaveLength(1);
+  });
+
+  it("only the chosen call's body is kept — choosing another drops it, coming back reads again", async () => {
+    answerBudget();
+    await mount(TURN);
+    await pick(1);
+    await flush();
+    await pick(2);
+    await flush();
+    expect(sides()).toEqual(["a", "b"]);
+    await pick(1);
+    await flush();
+    expect(itemLookups().map((a) => a.toolCallId)).toEqual(["t-big", "t-big2", "t-big"]);
+  });
+
+  it("a failed read is said with retry and is not retried by itself", async () => {
+    answerBudget(() => new Error("disk on fire"));
+    await mount(TURN);
+    await pick(1);
+    await flush();
+    await flush();
+    expect(itemLookups()).toHaveLength(1);
+    expect(host.querySelector(".diff-review-view [role=alert]")?.textContent).toContain("disk on fire");
+  });
+
+  it("a call too big even alone says its size and the limit, and is not read again", async () => {
+    answerBudget(() => [BIG]); // the item answer is still deferred
+    await mount(TURN);
+    await pick(1);
+    await flush();
+    expect(host.querySelector(".diff-review-view")?.textContent).toContain("본문이 너무 커서 불러오지 않습니다 — 6.0MB (상한 5.0MB)");
+    expect(itemLookups()).toHaveLength(1);
+  });
+
+  it("an item tab over the budget says so without reading again", async () => {
+    answerBudget(() => [BIG]);
+    await mount({ kind: "item", session: SID, toolCallId: "t-big", agent: "a0b1c2d3" });
+    expect(host.querySelector(".diff-review-view")?.textContent).toContain("본문이 너무 커서 불러오지 않습니다");
+    expect(lookups()).toHaveLength(1);
+  });
+});

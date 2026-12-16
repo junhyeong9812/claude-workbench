@@ -271,6 +271,43 @@ pub struct ChangeItem {
     /// 그 에이전트를 띄운 호출의 설명(`meta.json` 의 `description`) — 목록 표시용.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_label: Option<String>,
+    /// 본문 예산을 넘어 조각 본문을 싣지 않았다([`apply_budget`]) — `diffs` 는 비고
+    /// `paths`(조각마다 파일)와 `body_bytes` 만 있다. 화면은 고를 때 항목 조회로 받는다.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_bytes: Option<u64>,
+}
+
+/// 한 응답에 싣는 조각 본문(이전 + 이후 텍스트)의 상한 — git 비교가 한 쪽에 싣는
+/// 상한(`core::git::history::COMPARE_MAX_BYTES`, 5MB)과 같은 값. 턴 하나가 비교
+/// 한 번이 실을 수 있는 만큼까지만 웹뷰로 보낸다(이벤트 payload 에 본문을 싣다
+/// 웹뷰가 5.22GB 까지 자란 사고의 종류를 막는다).
+const CHANGE_BODY_BUDGET: u64 = 5 * 1024 * 1024;
+
+/// 순서대로 본문을 채우다 예산을 넘는 **호출**부터는(그 뒤 전부) 본문 없이 주소·
+/// 파일·순서·누가만 남긴다 (순수). 한 호출의 조각은 함께 실리거나 함께 빠진다.
+fn apply_budget(items: &mut [ChangeItem], budget: u64) {
+    let mut used: u64 = 0;
+    let mut over = false;
+    for it in items.iter_mut() {
+        let bytes: u64 = it
+            .diffs
+            .iter()
+            .map(|d| (d.old_text.as_ref().map_or(0, String::len) + d.new_text.len()) as u64)
+            .sum();
+        over = over || used + bytes > budget;
+        if over {
+            it.paths = it.diffs.iter().map(|d| d.path.clone()).collect();
+            it.diffs = Vec::new();
+            it.body_bytes = Some(bytes);
+            it.deferred = true;
+        } else {
+            used += bytes;
+        }
+    }
 }
 
 /// `claude_change_items` 의 응답.
@@ -281,6 +318,8 @@ pub struct ChangeItems {
     /// 전체 기준 — `meta.json` 이 없거나 부모 체인이 본 세션의 호출에 닿지 않는 것).
     /// 화면이 "빠졌다"고 말하게 한다(무음 유실 금지). 항목 조회에서는 0.
     pub unattributed_agents: usize,
+    /// 이 응답의 본문 예산([`CHANGE_BODY_BUDGET`]) — 화면이 "상한 N" 을 말하는 데 쓴다.
+    pub body_budget: u64,
 }
 
 /// 서브에이전트 하나의 `agent-<id>.meta.json` 가운데 턴 귀속에 쓰는 것.
@@ -424,6 +463,9 @@ fn assemble_turn(
                 diffs: it.diffs.clone(),
                 agent: agent.map(str::to_string),
                 agent_label: label,
+                deferred: false,
+                paths: Vec::new(),
+                body_bytes: None,
             });
         }
         fn children_of(&mut self, owner: Option<&str>, call: &str) {
@@ -515,6 +557,9 @@ fn select_item(rec: &Recorded, id: &str) -> Result<Vec<ChangeItem>, &'static str
                 diffs: it.diffs.clone(),
                 agent: None,
                 agent_label: None,
+                deferred: false,
+                paths: Vec::new(),
+                body_bytes: None,
             }]
         })
         .ok_or("Timeline item not found in the transcript")
@@ -645,7 +690,9 @@ fn change_items_in(
                 it.agent = a.agent_id.map(str::to_string);
                 it.agent_label = agent_label.clone();
             }
-            return Ok(ChangeItems { items, unattributed_agents: 0 });
+            // 호출 하나가 예산을 넘으면(거대한 Write) 그것도 본문 없이 — 화면이 크기를 말한다.
+            apply_budget(&mut items, CHANGE_BODY_BUDGET);
+            return Ok(ChangeItems { items, unattributed_agents: 0, body_budget: CHANGE_BODY_BUDGET });
         }
         (None, Some(n)) => n,
         (None, None) => unreachable!("checked above"),
@@ -668,8 +715,9 @@ fn change_items_in(
         let sub = read_transcript(a.project, aid, path).map_err(|e| io_message("Read subagent transcript", &e))?;
         agents.insert(aid.clone(), sub.items);
     }
-    let items = assemble_turn(&rec, n, &metas, &agents)?;
-    Ok(ChangeItems { items, unattributed_agents })
+    let mut items = assemble_turn(&rec, n, &metas, &agents)?;
+    apply_budget(&mut items, CHANGE_BODY_BUDGET);
+    Ok(ChangeItems { items, unattributed_agents, body_budget: CHANGE_BODY_BUDGET })
 }
 
 #[cfg(test)]
@@ -1172,7 +1220,7 @@ mod tests {
     fn the_answer_carries_only_the_fragments_not_the_records_other_bodies() {
         let f = session_dir();
         let main = read_transcript("/w", SID, &f.main()).unwrap();
-        let item = ChangeItems { items: select_item(&main, "m-e1").unwrap(), unattributed_agents: 0 };
+        let item = ChangeItems { items: select_item(&main, "m-e1").unwrap(), unattributed_agents: 0, body_budget: 0 };
         let turn = turn_lookup(&f, 1).unwrap();
         for answer in [serde_json::to_value(&item).unwrap(), serde_json::to_value(&turn).unwrap()] {
             let text = answer.to_string();
@@ -1332,5 +1380,67 @@ mod tests {
         let m = Lookup { agent_id: None, tool_call_id: Some("m-e1"), ..a };
         let got = change_items_in(&m, Some(&f.main()), || Ok(None)).unwrap();
         assert_eq!(got.items[0].agent, None);
+    }
+
+    // ---- K2: 턴 응답의 본문 예산 ----
+
+    fn sized(id: &str, agent: Option<&str>, bodies: &[usize]) -> ChangeItem {
+        ChangeItem {
+            tool_call_id: id.into(),
+            turn: 1,
+            seq: 1,
+            title: format!("Edit /w/{id}"),
+            diffs: bodies
+                .iter()
+                .enumerate()
+                .map(|(i, n)| core_lib::FileDiff {
+                    path: format!("/w/{id}-{i}.ts").into(),
+                    old_text: Some("o".repeat(*n / 2)),
+                    new_text: "n".repeat(*n - *n / 2),
+                })
+                .collect(),
+            agent: agent.map(Into::into),
+            agent_label: None,
+            deferred: false,
+            paths: vec![],
+            body_bytes: None,
+        }
+    }
+
+    #[test]
+    fn bodies_fill_the_budget_in_order_and_from_the_first_call_over_it_only_addresses_are_sent() {
+        let mut items = vec![
+            sized("c1", None, &[40]),
+            sized("c2", Some("aA"), &[30, 20]), // 40 + 50 = 90 ≤ 100
+            sized("c3", None, &[15]),           // 105 > 100 → deferred, and so is every call after
+            sized("c4", None, &[1]),
+        ];
+        apply_budget(&mut items, 100);
+        let state: Vec<(&str, bool, usize)> =
+            items.iter().map(|c| (c.tool_call_id.as_str(), c.deferred, c.diffs.len())).collect();
+        assert_eq!(state, [("c1", false, 1), ("c2", false, 2), ("c3", true, 0), ("c4", true, 0)]);
+        // A deferred call keeps its address, files, order and who — not its bodies.
+        assert_eq!(items[2].paths, [std::path::PathBuf::from("/w/c3-0.ts")]);
+        assert_eq!(items[2].body_bytes, Some(15));
+        assert_eq!(items[1].agent.as_deref(), Some("aA"));
+    }
+
+    #[test]
+    fn a_calls_fragments_are_sent_or_deferred_together() {
+        let mut items = vec![sized("c1", None, &[60, 60])];
+        apply_budget(&mut items, 100);
+        assert!(items[0].deferred);
+        assert_eq!(items[0].paths.len(), 2);
+        assert!(items[0].diffs.is_empty());
+    }
+
+    #[test]
+    fn a_turn_answer_is_held_to_the_budget_and_says_it() {
+        let f = session_dir();
+        let got = turn_lookup(&f, 1).unwrap();
+        assert_eq!(got.body_budget, CHANGE_BODY_BUDGET);
+        assert!(got.items.iter().all(|c| !c.deferred), "the fixture is small");
+        let wire = serde_json::to_value(&got).unwrap();
+        assert!(wire["items"][0].get("deferred").is_none(), "unset flags stay off the wire");
     }
 }

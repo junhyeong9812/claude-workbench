@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { IDockviewPanelProps } from "dockview-react";
 import { DiffView } from "./DiffView";
 import { compareFile, compareFiles, useComparePair, type CompareFile, type CompareList } from "./compare";
-import { shouldAutoFetch, useAutoFetch } from "../../state/autoFetch";
+import { shouldAutoFetch, useAutoFetch, type Fetched } from "../../state/autoFetch";
 import { onRerequest } from "../../state/diffPanels";
 import {
   changeId,
@@ -19,7 +19,8 @@ import { changePair, loadChangeItems, timelineChanges, type TimelineChange } fro
 /**
  * One answer for a scope. A git scope: its changed files (both sides pinned) +
  * a commit's subject / the branch. A timeline scope: the recorded edit
- * fragments, texts included (they are small and fixed — no per-row fetch).
+ * fragments, texts included up to the backend's body budget — a call past it
+ * comes without its texts and is read by address when chosen.
  */
 type ReviewList =
   | {
@@ -35,6 +36,8 @@ type ReviewList =
       changes: TimelineChange[];
       /** Subagent records left out of a turn because their turn is unknown. */
       unattributed: number;
+      /** The body budget the answer was held to (bytes). */
+      budget: number;
     };
 
 /** The list of `scope`: git's changed files, or the session record's edits. */
@@ -46,6 +49,7 @@ async function loadReview(cwd: string, scope: ReviewScope): Promise<ReviewList> 
       kind: "timeline",
       changes: timelineChanges(scope.session, got.items),
       unattributed: got.unattributed_agents,
+      budget: got.body_budget ?? 0,
     };
   }
   return loadGitReview(cwd, scope);
@@ -246,6 +250,35 @@ export function ReviewView({
   const currentChange = changes?.[idx] ?? null;
   const noun = changes ? "수정" : "파일";
 
+  // A turn's call whose body was left out of the answer (budget) is read by its
+  // address when chosen — the choice is the trigger (one attempt per choice), the
+  // lock key the call's change id. Only the chosen call's body is kept: choosing
+  // another drops the rest (retain), so paging through big edits does not pile
+  // them up in the webview.
+  const bodies = useAutoFetch<TimelineChange[]>();
+  const bodyKey = currentChange?.deferred && scope.kind === "turn" ? currentChange.changeId : null;
+  const bodyEntry = bodyKey ? bodies.get(bodyKey) : null;
+  const chosenRef = useRef(currentChange);
+  chosenRef.current = currentChange;
+  const fetchBody = useCallback(() => {
+    const c = chosenRef.current;
+    if (!c || scope.kind !== "turn") return;
+    const item = { kind: "item" as const, session: scope.session, toolCallId: c.toolCallId };
+    bodies.run({
+      key: c.changeId,
+      fallback: "수정 내용을 가져오지 못했습니다",
+      call: () =>
+        loadChangeItems(cwd, c.agent ? { ...item, agent: c.agent } : item).then((r) =>
+          timelineChanges(scope.session, r.items),
+        ),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bodies, cwd, scope.kind, isTimelineScope(scope) ? scope.session : null]);
+  useEffect(() => {
+    bodies.retain((k) => k === bodyKey);
+    if (bodyKey && shouldAutoFetch(bodies.get(bodyKey))) fetchBody();
+  }, [bodies, bodyKey, bodyEntry, fetchBody]);
+
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     // jsdom has no scrollIntoView — the guard keeps tests honest, not the app.
@@ -306,7 +339,14 @@ export function ReviewView({
           {value.kind === "git" && files?.[idx] && (
             <ReviewFileDiff cwd={cwd} list={value.list} file={files[idx]} />
           )}
-          {currentChange && <ChangeDiff change={currentChange} onRefresh={fetchList} />}
+          {currentChange && (
+            <ChangeDiff
+              change={currentChange}
+              body={bodyEntry}
+              budget={value.kind === "timeline" ? value.budget : 0}
+              onRefresh={currentChange.deferred && bodyKey ? fetchBody : fetchList}
+            />
+          )}
         </div>
       </div>
     );
@@ -440,6 +480,7 @@ function ChangeRow({
           ⤷ {change.agentLabel ?? change.agent.slice(0, 8)}
         </span>
       )}
+      {change.deferred && <span className="diff-review-deferred">큰 수정 — 고르면 불러옵니다</span>}
       {change.stat && (
         <span className="diff-review-stat">
           <span className="diff-review-add">+{change.stat.added}</span>
@@ -451,14 +492,44 @@ function ChangeRow({
   );
 }
 
-/** The shown edit fragment: the call's own two strings — nothing more to fetch. */
-function ChangeDiff({ change, onRefresh }: { change: TimelineChange; onRefresh: () => void }) {
-  const pair = useMemo(() => changePair(change), [change]);
+const fmtMB = (n: number): string => `${(n / 1024 / 1024).toFixed(1)}MB`;
+
+/**
+ * The shown edit fragment: the call's own two strings. A call left out of the
+ * answer shows its fetched body (`body` — read by address when chosen), or,
+ * past the budget even alone (or in an item tab, whose answer is that call), a
+ * sentence with its size and the limit.
+ */
+function ChangeDiff({
+  change,
+  body,
+  budget,
+  onRefresh,
+}: {
+  change: TimelineChange;
+  body: Fetched<TimelineChange[]> | null;
+  budget: number;
+  onRefresh: () => void;
+}) {
+  const fetched = body?.value?.[change.fragment - 1] ?? null;
+  const shown = change.deferred ? fetched : change;
+  const pair = useMemo(() => (shown && !shown.deferred ? changePair(shown) : null), [shown]);
+  if (change.deferred && body?.value && !fetched)
+    return <div className="diff-review-msg">다시 읽은 기록에서 이 조각을 찾지 못했습니다</div>;
+  const tooBig = change.deferred && (!body || fetched?.deferred);
+  if (tooBig) {
+    const size = (fetched ?? change).bodyBytes;
+    return (
+      <div className="diff-review-msg">
+        본문이 너무 커서 불러오지 않습니다 — {size != null ? fmtMB(size) : "크기 모름"} (상한 {fmtMB(budget)})
+      </div>
+    );
+  }
   return (
     <DiffView
       path={change.path}
       pair={pair}
-      error={null}
+      error={change.deferred ? (body?.error ?? null) : null}
       onRefresh={onRefresh}
       absentLeftNote={NO_PRIOR_TEXT}
       title={

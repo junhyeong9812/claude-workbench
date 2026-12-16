@@ -14,6 +14,11 @@ export interface ChangeItem {
   /** Set when a subagent made this edit: its id, and the spawning call's description. */
   agent?: string;
   agent_label?: string;
+  /** Past the answer's body budget: no `diffs`, only each fragment's file
+   * (`paths`) and the call's body size — read the call by its address to see it. */
+  deferred?: boolean;
+  paths?: string[];
+  body_bytes?: number;
 }
 
 /** Wire type of the `claude_change_items` answer (`ChangeItems`). */
@@ -21,6 +26,8 @@ export interface ChangeItems {
   items: ChangeItem[];
   /** Turn lookup: subagent records of the session whose turn is unknown (left out). */
   unattributed_agents: number;
+  /** The body budget the answer was held to (bytes). */
+  body_budget?: number;
 }
 
 /**
@@ -52,7 +59,21 @@ export interface TimelineChange {
   /** The subagent that made it (null = the session itself), and its spawning call's description. */
   agent: string | null;
   agentLabel: string | null;
+  /** Its body was left out of the answer (budget) — `oldText`/`newText` are empty;
+   * the call is read by address when chosen. `bodyBytes` = the call's body size. */
+  deferred: boolean;
+  bodyBytes: number | null;
 }
+
+/**
+ * The tool of a deferred call (its fragments' shape is not in the answer).
+ * 단순화: read off the title's first word ("Edit /path"), else "Edit" — only a
+ * label; the fetched fragments carry the real shape.
+ */
+const toolOfTitle = (title: string): TimelineChange["tool"] => {
+  const w = title.split(" ")[0];
+  return w === "Write" || w === "MultiEdit" ? w : "Edit";
+};
 
 /**
  * The rows of a timeline review from the recorded calls (pure): calls in the
@@ -72,6 +93,31 @@ export function timelineChanges(session: string, items: readonly ChangeItem[]): 
   const out: TimelineChange[] = [];
   let order = 0;
   for (const it of items) {
+    if (it.deferred) {
+      order++;
+      const id = changeId("", { kind: "item", session, toolCallId: it.tool_call_id });
+      const paths = it.paths ?? [];
+      paths.forEach((path, i) => {
+        out.push({
+          key: `${it.tool_call_id}#${i}`,
+          changeId: id,
+          toolCallId: it.tool_call_id,
+          order,
+          fragment: i + 1,
+          fragments: paths.length,
+          tool: toolOfTitle(it.title),
+          path,
+          oldText: null,
+          newText: "",
+          stat: null,
+          agent: it.agent ?? null,
+          agentLabel: it.agent_label ?? null,
+          deferred: true,
+          bodyBytes: it.body_bytes ?? null,
+        });
+      });
+      continue;
+    }
     if (it.diffs.length === 0) continue;
     order++;
     const id = changeId("", { kind: "item", session, toolCallId: it.tool_call_id });
@@ -90,6 +136,8 @@ export function timelineChanges(session: string, items: readonly ChangeItem[]): 
         stat: lineStat(d.old_text ?? "", d.new_text),
         agent: it.agent ?? null,
         agentLabel: it.agent_label ?? null,
+        deferred: false,
+        bodyBytes: null,
       });
     });
   }

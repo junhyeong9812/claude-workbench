@@ -6238,3 +6238,8 @@ body {
   font-size: 0.9em;
   color: var(--accent);
 }
+.diff-review-deferred {
+  flex: 0 0 auto;
+  font-size: 0.9em;
+  opacity: 0.7;
+}
