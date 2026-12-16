@@ -293,36 +293,65 @@ struct AgentMeta {
     label: Option<String>,
 }
 
-/// `subagents/` 의 에이전트 전사마다 그 meta(meta 파일이 없거나 깨졌으면 None —
-/// "귀속할 수 없음"으로 센다).
+/// 서브에이전트 전사의 위치 — `subagents/agent-<id>.jsonl`, 그리고 워크플로가 띄운
+/// 것은 `subagents/workflows/<wf>/agent-<id>.jsonl`(실측: meta 6,129개 중 214개).
 ///
-/// 폴더가 **없으면** 서브에이전트가 없는 세션이다(빈 맵). 폴더나 그 항목을 **읽지
+/// 폴더가 **없으면** 그런 기록이 없는 것이다(빈 맵). 폴더나 그 항목을 **읽지
 /// 못하면** 오류다 — 빈 맵으로 두면 그 턴의 서브에이전트 수정이 소리 없이 빠진다.
+fn agent_transcripts(
+    sub_dir: &std::path::Path,
+) -> std::io::Result<std::collections::BTreeMap<String, std::path::PathBuf>> {
+    fn scan(
+        dir: &std::path::Path,
+        out: &mut std::collections::BTreeMap<String, std::path::PathBuf>,
+        workflows: bool,
+    ) -> std::io::Result<()> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let f = entry?.path();
+            let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
+            if workflows && name == "workflows" && f.is_dir() {
+                for wf in std::fs::read_dir(&f)? {
+                    let wf = wf?.path();
+                    if wf.is_dir() {
+                        scan(&wf, out, false)?;
+                    }
+                }
+                continue;
+            }
+            if let Some(aid) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl")) {
+                out.entry(aid.to_string()).or_insert(f);
+            }
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    scan(sub_dir, &mut out, true)?;
+    Ok(out)
+}
+
+/// 서브에이전트 전사마다 그 meta(meta 파일이 없거나 깨졌으면 None — "귀속할 수
+/// 없음"으로 센다). 읽기 실패는 [`agent_transcripts`] 그대로 오류다.
 fn read_agent_metas(
     sub_dir: &std::path::Path,
 ) -> std::io::Result<std::collections::BTreeMap<String, Option<AgentMeta>>> {
-    let mut out = std::collections::BTreeMap::new();
-    let entries = match std::fs::read_dir(sub_dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-        Err(e) => return Err(e),
-    };
-    for entry in entries {
-        let f = entry?.path();
-        let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
-        let Some(aid) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl")) else {
-            continue;
-        };
-        let meta = std::fs::read_to_string(sub_dir.join(format!("agent-{aid}.meta.json")))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .map(|v| {
-                let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
-                AgentMeta { tool_use_id: s("toolUseId"), parent: s("parentAgentId"), label: s("description") }
-            });
-        out.insert(aid.to_string(), meta);
-    }
-    Ok(out)
+    Ok(agent_transcripts(sub_dir)?
+        .into_iter()
+        .map(|(aid, path)| {
+            let meta = std::fs::read_to_string(path.with_file_name(format!("agent-{aid}.meta.json")))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .map(|v| {
+                    let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+                    AgentMeta { tool_use_id: s("toolUseId"), parent: s("parentAgentId"), label: s("description") }
+                });
+            (aid, meta)
+        })
+        .collect())
 }
 
 /// 에이전트마다 그것이 속한 본 세션의 턴 (순수). 부모 체인(`parent`)을 따라 올라가
@@ -589,9 +618,13 @@ fn change_items_in(
     let sub_dir = jsonl.map(|j| j.with_extension("").join("subagents"));
     let rec = if let Some(aid) = a.agent_id {
         let dir = sub_dir.as_ref().ok_or("Session transcript not found")?;
-        let path = dir.join(format!("agent-{aid}.jsonl"));
+        let mut path = dir.join(format!("agent-{aid}.jsonl"));
         if !path.is_file() {
-            return Err("Subagent transcript not found".into());
+            // 워크플로가 띄운 에이전트는 한 층 아래에 있다.
+            path = agent_transcripts(dir)
+                .map_err(|e| io_message("Read subagent records", &e))?
+                .remove(aid)
+                .ok_or("Subagent transcript not found")?;
         }
         read_transcript(a.project, aid, &path).map_err(|e| io_message("Read subagent transcript", &e))?
     } else if let Some(path) = jsonl {
@@ -607,8 +640,11 @@ fn change_items_in(
         (None, Some(n)) => n,
         (None, None) => unreachable!("checked above"),
     };
-    let metas = match sub_dir.as_deref() {
-        Some(d) => read_agent_metas(d).map_err(|e| io_message("Read subagent records", &e))?,
+    let (metas, paths) = match sub_dir.as_deref() {
+        Some(d) => {
+            let unreadable = |e: std::io::Error| io_message("Read subagent records", &e);
+            (read_agent_metas(d).map_err(unreadable)?, agent_transcripts(d).map_err(unreadable)?)
+        }
         None => Default::default(),
     };
     let turns = agent_turns(&rec.items, &metas);
@@ -618,9 +654,8 @@ fn change_items_in(
         if *t != Some(n) {
             continue; // 다른 턴(또는 모르는 턴)의 에이전트 전사는 읽지 않는다
         }
-        let Some(dir) = &sub_dir else { continue };
-        let sub = read_transcript(a.project, aid, &dir.join(format!("agent-{aid}.jsonl")))
-            .map_err(|e| io_message("Read subagent transcript", &e))?;
+        let Some(path) = paths.get(aid) else { continue };
+        let sub = read_transcript(a.project, aid, path).map_err(|e| io_message("Read subagent transcript", &e))?;
         agents.insert(aid.clone(), sub.items);
     }
     let items = assemble_turn(&rec, n, &metas, &agents)?;
@@ -1156,7 +1191,6 @@ mod tests {
     /// 214개, 전부 workflow-subagent). `read_agent_metas` 는 `subagents/` 한 층만 읽으므로
     /// 이 기록은 귀속되지도, "빠졌다"고 세어지지도 않는다 — 무음 유실.
     #[test]
-    #[ignore = "결함 재현 — workflows/ 아래 서브에이전트 기록이 빠진 수에 들지 않는다(T04 테스트 워커 보고)"]
     fn a_workflow_agents_record_is_counted_as_left_out_when_it_cannot_be_placed() {
         let f = session_dir();
         let wf = f.sub().join("workflows").join("wf_0a1b2c3d-e4f");
@@ -1245,5 +1279,34 @@ mod tests {
         std::fs::set_permissions(f.sub(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let err = got.expect_err("an unreadable folder must not read as \"no subagents\"");
         assert!(err.starts_with("Read subagent records"), "{err}");
+    }
+
+    // ---- K5: workflows/ 아래의 서브에이전트 기록 ----
+
+    /// 세션 폴더 + 워크플로 에이전트 하나(`subagents/workflows/wf_x/agent-<aid>`).
+    fn with_workflow_agent(f: &Fixture, aid: &str, meta: serde_json::Value) {
+        let wf = f.sub().join("workflows").join("wf_0a1b2c3d-e4f");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(wf.join(format!("agent-{aid}.jsonl")), edit(Some(aid), &format!("{aid}-e1"), "/w/w.ts", "w1\n", "w2\n"))
+            .unwrap();
+        std::fs::write(wf.join(format!("agent-{aid}.meta.json")), meta.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_workflow_agent_with_a_spawning_call_is_placed_in_its_turn() {
+        let f = session_dir();
+        with_workflow_agent(&f, "aW", serde_json::json!({"agentType":"workflow-subagent","toolUseId":"m-ag-S","description":"wf"}));
+        let got = turn_lookup(&f, 3).unwrap();
+        assert_eq!(rows(&got), [row("s-e1", Some("aS")), row("aW-e1", Some("aW"))]);
+        assert_eq!(got.unattributed_agents, 1, "only aN");
+    }
+
+    #[test]
+    fn a_workflow_agents_item_is_found_by_its_agent_id() {
+        let f = session_dir();
+        with_workflow_agent(&f, "aW", serde_json::json!({"agentType":"workflow-subagent"}));
+        let a = Lookup { project: "/w", uuid: SID, agent_id: Some("aW"), tool_call_id: Some("aW-e1"), turn: None };
+        let got = change_items_in(&a, Some(&f.main()), || Ok(None)).unwrap();
+        assert_eq!(got.items[0].diffs[0].new_text, "w2\n");
     }
 }
