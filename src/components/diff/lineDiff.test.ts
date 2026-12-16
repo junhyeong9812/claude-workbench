@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Chunk } from "@codemirror/merge";
 import { Text } from "@codemirror/state";
-import { DIFF_MAX_LINES, lineCount, lineDiff } from "./lineDiff";
+import { DIFF_MAX_LINES, lineCount, lineDiff, lineStat } from "./lineDiff";
 
 /** Deterministic distinct lines. */
 function lines(n: number, seed = 1): string[] {
@@ -85,5 +85,18 @@ describe("lineDiff", () => {
     const t = Date.now();
     lineDiff(a, b);
     expect(Date.now() - t).toBeLessThan(8000);
+  });
+});
+
+describe("lineStat — lines added / removed, by the same line diff", () => {
+  it("counts a changed line once each way and keeps unchanged lines out", () => {
+    expect(lineStat("a\nb\nc\n", "a\nB\nc\nd\n")).toEqual({ added: 2, removed: 1 });
+    expect(lineStat("", "x\ny\n")).toEqual({ added: 2, removed: 0 });
+    expect(lineStat("x\ny\n", "")).toEqual({ added: 0, removed: 2 });
+    expect(lineStat("same\n", "same\n")).toEqual({ added: 0, removed: 0 });
+  });
+
+  it("gives no count past the drawable size (the view does not draw it either)", () => {
+    expect(lineStat("x\n".repeat(DIFF_MAX_LINES + 1), "")).toBeNull();
   });
 });

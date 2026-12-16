@@ -31,6 +31,47 @@ export function lineCount(s: string): number {
 const codeFor = (k: number): string => String.fromCharCode(k < 0xd800 ? k : k + 0x800);
 const MAX_DISTINCT = 0x10000 - 0x800;
 
+/** Both sides' lines, each distinct line as one code unit — null past the encodable range. */
+function encodeLines(la: string[], lb: string[]): [string, string] | null {
+  const ids = new Map<string, string>();
+  const encode = (lines: string[]): string | null => {
+    let out = "";
+    for (const l of lines) {
+      let c = ids.get(l);
+      if (c === undefined) {
+        if (ids.size >= MAX_DISTINCT) return null;
+        c = codeFor(ids.size);
+        ids.set(l, c);
+      }
+      out += c;
+    }
+    return out;
+  };
+  const ea = encode(la);
+  const eb = ea === null ? null : encode(lb);
+  return ea === null || eb === null ? null : [ea, eb];
+}
+
+/**
+ * How many lines `b` adds and removes against `a`, by the same line diff the
+ * view draws — or null when a side is over {@link DIFF_MAX_LINES} (the view does
+ * not draw it either). A line that changed counts once each way.
+ */
+export function lineStat(a: string, b: string): { added: number; removed: number } | null {
+  const la = splitLines(a);
+  const lb = splitLines(b);
+  if (la.length > DIFF_MAX_LINES || lb.length > DIFF_MAX_LINES) return null;
+  const enc = encodeLines(la, lb);
+  if (enc === null) return null;
+  let added = 0;
+  let removed = 0;
+  for (const c of diff(enc[0], enc[1], { timeout: LINE_DIFF_TIMEOUT_MS })) {
+    removed += c.toA - c.fromA;
+    added += c.toB - c.fromB;
+  }
+  return { added, removed };
+}
+
 /** Detailed diffing of one changed region gives up past this depth (CM default). */
 const REFINE_SCAN_LIMIT = 500;
 /** Whole-file line diffing falls back to a coarser match after this long. */
@@ -58,23 +99,9 @@ const LINE_DIFF_TIMEOUT_MS = 1000;
 export function lineDiff(a: string, b: string): readonly Change[] {
   const la = splitLines(a);
   const lb = splitLines(b);
-  const ids = new Map<string, string>();
-  const encode = (lines: string[]): string | null => {
-    let out = "";
-    for (const l of lines) {
-      let c = ids.get(l);
-      if (c === undefined) {
-        if (ids.size >= MAX_DISTINCT) return null;
-        c = codeFor(ids.size);
-        ids.set(l, c);
-      }
-      out += c;
-    }
-    return out;
-  };
-  const ea = encode(la);
-  const eb = ea === null ? null : encode(lb);
-  if (ea === null || eb === null) return diff(a, b, { scanLimit: REFINE_SCAN_LIMIT });
+  const enc = encodeLines(la, lb);
+  if (enc === null) return diff(a, b, { scanLimit: REFINE_SCAN_LIMIT });
+  const [ea, eb] = enc;
 
   // Character offset where line i starts (offsets[n] = text length).
   const offsets = (lines: string[]): number[] => {
