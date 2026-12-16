@@ -9,7 +9,7 @@ import { Change, diff } from "@codemirror/merge";
 export const DIFF_MAX_LINES = 30_000;
 
 /** Lines with their terminator kept: `"a\nb"` → `["a\n", "b"]`. */
-function splitLines(s: string): string[] {
+export function splitLines(s: string): string[] {
   const out: string[] = [];
   let start = 0;
   for (;;) {
@@ -58,18 +58,42 @@ function encodeLines(la: string[], lb: string[]): [string, string] | null {
  * not draw it either). A line that changed counts once each way.
  */
 export function lineStat(a: string, b: string): { added: number; removed: number } | null {
+  const hunks = lineHunks(a, b);
+  if (hunks === null) return null;
+  let added = 0;
+  let removed = 0;
+  for (const h of hunks) {
+    removed += h.toA - h.fromA;
+    added += h.toB - h.fromB;
+  }
+  return { added, removed };
+}
+
+/** One changed stretch, in line indices of {@link splitLines} (from 0, end exclusive). */
+export interface LineHunk {
+  fromA: number;
+  toA: number;
+  fromB: number;
+  toB: number;
+}
+
+/**
+ * Where `b` changes `a`, line by line — the same line diff the view draws and
+ * {@link lineStat} counts — or null when a side is over {@link DIFF_MAX_LINES}.
+ * A stretch with an empty side is a pure insertion (`fromA === toA`) or deletion.
+ */
+export function lineHunks(a: string, b: string): LineHunk[] | null {
   const la = splitLines(a);
   const lb = splitLines(b);
   if (la.length > DIFF_MAX_LINES || lb.length > DIFF_MAX_LINES) return null;
   const enc = encodeLines(la, lb);
   if (enc === null) return null;
-  let added = 0;
-  let removed = 0;
-  for (const c of diff(enc[0], enc[1], { timeout: LINE_DIFF_TIMEOUT_MS })) {
-    removed += c.toA - c.fromA;
-    added += c.toB - c.fromB;
-  }
-  return { added, removed };
+  return diff(enc[0], enc[1], { timeout: LINE_DIFF_TIMEOUT_MS }).map((c) => ({
+    fromA: c.fromA,
+    toA: c.toA,
+    fromB: c.fromB,
+    toB: c.toB,
+  }));
 }
 
 /** Detailed diffing of one changed region gives up past this depth (CM default). */
