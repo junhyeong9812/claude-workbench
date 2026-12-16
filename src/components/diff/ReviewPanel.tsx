@@ -27,9 +27,11 @@ import {
   askTarget,
   cancelFill,
   startFill,
+  stillOpen,
   useAskNotes,
   watchFill,
   type AskSession,
+  type AskTarget,
   type DockPanelLike,
 } from "./askSession";
 import { findSessionPanel, surfaceDock } from "../../state/surfaceRegistry";
@@ -349,9 +351,20 @@ export function ReviewView({
   const ask = (chosen?: AskSession) => {
     const text = reference();
     if (!text) return;
-    const target = chosen
-      ? { kind: "session" as const, session: chosen }
-      : askTarget(cwd, scope, { sessionPanel: findSessionPanel, surfacePanels: mySurface().panels });
+    const surfacePanels = mySurface().panels;
+    let target: AskTarget;
+    if (chosen) {
+      // The list it was chosen from is a snapshot — the session may have closed since.
+      const open = stillOpen(chosen, surfacePanels);
+      if (!open) {
+        setNote(key, {
+          kind: "failed",
+          text: `고른 세션 ‘${chosen.label}’이(가) 이제 이 표면에 열려 있지 않습니다 — 채우지 못했습니다. 다시 눌러 주세요.`,
+        });
+        return;
+      }
+      target = { kind: "session", session: open };
+    } else target = askTarget(cwd, scope, { sessionPanel: findSessionPanel, surfacePanels });
     if (target.kind !== "session") {
       setNote(key, target);
       return;

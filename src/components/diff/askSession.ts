@@ -101,6 +101,16 @@ export function askTarget(
   return sessions.length === 1 ? { kind: "session", session: sessions[0] } : { kind: "choose", sessions };
 }
 
+/** `picked` (from a list shown earlier — a snapshot) as it is on `panels` now, or
+ * null when its session is no longer an open Claude tab there. */
+export function stillOpen(picked: AskSession, panels: readonly DockPanelLike[]): AskSession | null {
+  for (const p of panels) {
+    const s = claudeSessionOf(p);
+    if (s?.uuid === picked.uuid) return s;
+  }
+  return null;
+}
+
 /** The outcome of asking to fill. */
 export type FillStart = { ok: true; id: string } | { ok: false; reason: string };
 

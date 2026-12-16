@@ -13,6 +13,7 @@ import {
   claudeSessionOf,
   sameRepo,
   startFill,
+  stillOpen,
   useAskNotes,
   watchFill,
   type DockPanelLike,
@@ -119,6 +120,15 @@ describe("askTarget", () => {
   it("git: does not look up sessions by uuid elsewhere in the window (only this surface's panels)", () => {
     const t = askTarget("/r", { kind: "worktree" }, { sessionPanel: () => claude("far", A), surfacePanels: [] });
     expect(t).toEqual({ kind: "none" });
+  });
+});
+
+describe("a session picked from an earlier list is looked up again", () => {
+  it("still open on the surface → its current entry (by uuid); closed, or now a non-Claude tab → null", () => {
+    const picked = claudeSessionOf(claude("c2", B))!;
+    expect(stillOpen(picked, [claude("c1", A), claude("c2-moved", B)])).toMatchObject({ uuid: B, panelId: "c2-moved" });
+    expect(stillOpen(picked, [claude("c1", A)])).toBeNull();
+    expect(stillOpen(picked, [{ id: "c2", params: { kind: "codexterm", sessionUuid: B, project: "/r" } }])).toBeNull();
   });
 });
 

@@ -312,6 +312,20 @@ describe("a git change goes to this surface's Claude session of that repository"
     expect(recallArea("claude-m-2")).toBe("term");
   });
 
+  it("a session chosen from the list that has closed since: says so — nothing injected, never a wait that cannot end", async () => {
+    dock([claude("claude-m-1", SID, "/r", "첫째"), claude("claude-m-2", OTHER, "/r", "둘째")]);
+    worktree();
+    await mount({ kind: "worktree" });
+    await click(ASK);
+    // The list is what was open when it was asked; "둘째" closes before the pick.
+    dock([claude("claude-m-1", SID, "/r", "첫째")]);
+    await click("둘째");
+    expect(injected()).toBeNull();
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("고른 세션 ‘둘째’이(가) 이제 이 표면에 열려 있지 않습니다");
+    expect(notes()).not.toContain("채우는 중");
+    expect(button(ASK)?.disabled).toBe(false);
+  });
+
   it("a branch: the reference names the real base and both ends, not @{base}", async () => {
     dock([claude("claude-m-1", SID)]);
     answer({
