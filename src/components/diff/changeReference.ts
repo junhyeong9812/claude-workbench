@@ -106,10 +106,28 @@ function hunkLines(a: string, b: string): { lines: string[]; hunks: LineHunk[] }
 
 const utf8 = (s: string): number => new TextEncoder().encode(s).length;
 
+const CUT_NOTE = " … (긴 줄이라 잘랐습니다)";
+
+/** The longest start of `l` (whole characters — `for…of` walks code points, so
+ * UTF-8 sequences and surrogate pairs stay whole) of at most `max` UTF-8 bytes. */
+function utf8Prefix(l: string, max: number): string {
+  let out = "";
+  let bytes = 0;
+  for (const ch of l) {
+    const b = utf8(ch);
+    if (bytes + b > max) break;
+    out += ch;
+    bytes += b;
+  }
+  return out;
+}
+
 /**
  * At most {@link EXCERPT_MAX_LINES} lines and {@link EXCERPT_MAX_BYTES} bytes of
  * `lines`, and — when that is not all of them — a line saying how many were left
- * out. A first line longer than the byte budget is cut and says so.
+ * out. A line longer than the whole budget (it could never fit) is not dropped —
+ * a diff's one long changed line would vanish behind its `@@` header — but cut
+ * to what is left of the budget, and says so.
  */
 export function capExcerpt(lines: readonly string[]): string[] {
   const out: string[] = [];
@@ -118,13 +136,9 @@ export function capExcerpt(lines: readonly string[]): string[] {
     if (out.length >= EXCERPT_MAX_LINES) break;
     const b = utf8(l) + 1;
     if (bytes + b > EXCERPT_MAX_BYTES) {
-      if (out.length === 0) {
-        // One line over the whole budget: keep its start (by characters — a cut
-        // inside a surrogate pair is avoided by Array.from).
-        const cut = Array.from(l)
-          .slice(0, Math.floor(EXCERPT_MAX_BYTES / 4))
-          .join("");
-        out.push(`${cut} … (긴 줄이라 잘랐습니다)`);
+      if (b > EXCERPT_MAX_BYTES) {
+        const cut = utf8Prefix(l, EXCERPT_MAX_BYTES - bytes - 1 - utf8(CUT_NOTE));
+        if (cut) out.push(`${cut}${CUT_NOTE}`);
       }
       break;
     }

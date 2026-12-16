@@ -256,8 +256,31 @@ describe("the excerpt is capped and says it was cut", () => {
   it("one line over the whole budget is cut and says so", () => {
     const out = capExcerpt(["x".repeat(EXCERPT_MAX_BYTES * 2), "next"]);
     expect(out[0].endsWith(" … (긴 줄이라 잘랐습니다)")).toBe(true);
-    expect(out[0].length).toBeLessThan(EXCERPT_MAX_BYTES);
+    expect(new TextEncoder().encode(`${out[0]}\n`).length).toBeLessThanOrEqual(EXCERPT_MAX_BYTES);
+    expect(out[0].length).toBeGreaterThan(EXCERPT_MAX_BYTES / 2); // as much as fits, not a quarter
     expect(out[1]).toBe("… (이하 1줄 생략 — 파일을 직접 읽어 주세요)");
+  });
+
+  it("a changed line over the whole budget, after the @@ header, keeps its start within the budget and says it was cut", () => {
+    for (const ch of ["y", "가", "😀"]) {
+      const long = ch.repeat(EXCERPT_MAX_BYTES * 2);
+      const r = changeReference(git({ pair: { left: text("old\n"), right: text(`${long}\n`) } }), null);
+      const body = r.slice(r.indexOf("```diff\n") + 8, r.lastIndexOf("\n```"));
+      const lines = body.split("\n");
+      expect(lines[0]).toMatch(/^@@ /);
+      expect(lines).toContain("-old");
+      const cut = lines.find((l) => l.startsWith("+"))!;
+      expect(cut, `${ch}: the changed line is there`).toMatch(new RegExp(`^\\+(${ch})+ … \\(긴 줄이라 잘랐습니다\\)$`, "u"));
+      expect(cut.length).toBeGreaterThan(100); // its start, not a stub
+      // Whole characters only (no lone surrogate, no replacement char), and the excerpt stays in the budget.
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|\uFFFD/.test(cut)).toBe(false);
+      expect(new TextEncoder().encode(`${lines.join("\n")}\n`).length).toBeLessThanOrEqual(EXCERPT_MAX_BYTES);
+    }
+  });
+
+  it("a timeline fragment whose one changed line is over the budget keeps its start too", () => {
+    const r = changeReference(item({ oldText: "a\n", newText: `${"z".repeat(EXCERPT_MAX_BYTES * 3)}\n` }), null);
+    expect(r).toMatch(/\n\+z+ … \(긴 줄이라 잘랐습니다\)\n/);
   });
 
   it("a big change in the reference is cut (end to end)", () => {

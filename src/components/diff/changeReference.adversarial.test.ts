@@ -105,8 +105,9 @@ describe("each hostile byte string, through the whole fill path, stays one unsen
     const long = "\x1b[201~\r".repeat(20_000);
     const r = changeReference(git({ pair: { left: text(""), right: text(long) } }), null);
     expectSafePaste(r);
-    // In a diff the hunk header comes first, so the long line is left out (and said), not cut.
-    expect(r).toMatch(/… \(이하 \d+줄 생략/);
+    // In a diff the hunk header comes first; the long line after it is still cut, not left out.
+    expect(r).toContain("(긴 줄이라 잘랐습니다)");
+    expect(r).toMatch(/\n\+␛\[201~/);
     expect(new TextEncoder().encode(r).length).toBeLessThan(EXCERPT_MAX_BYTES * 2);
     // Selected, it is the first line: cut, and said.
     const s = changeReference(git(), { side: "right", fromLine: 1, toLine: 1, text: long });
