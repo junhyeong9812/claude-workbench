@@ -265,13 +265,178 @@ pub struct ChangeItem {
     pub seq: u64,
     pub title: String,
     pub diffs: Vec<core_lib::FileDiff>,
+    /// 서브에이전트가 한 수정이면 그 에이전트 id(없으면 본 세션의 수정).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 그 에이전트를 띄운 호출의 설명(`meta.json` 의 `description`) — 목록 표시용.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_label: Option<String>,
 }
 
-/// 리뷰 탭이 가리키는 변경의 주소 — 항목 하나, 또는 한 턴.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ChangeAddr<'a> {
-    Item(&'a str),
-    Turn(u64),
+/// `claude_change_items` 의 응답.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ChangeItems {
+    pub items: Vec<ChangeItem>,
+    /// 턴 조회에서, 어느 턴의 것인지 알 수 없어 빠진 서브에이전트 기록 수(이 세션
+    /// 전체 기준 — `meta.json` 이 없거나 부모 체인이 본 세션의 호출에 닿지 않는 것).
+    /// 화면이 "빠졌다"고 말하게 한다(무음 유실 금지). 항목 조회에서는 0.
+    pub unattributed_agents: usize,
+}
+
+/// 서브에이전트 하나의 `agent-<id>.meta.json` 가운데 턴 귀속에 쓰는 것.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct AgentMeta {
+    /// 이 에이전트를 띄운 Agent/Task 호출의 tool_use id.
+    tool_use_id: Option<String>,
+    /// 중첩이면 띄운 에이전트의 id(없으면 본 세션이 띄웠다).
+    parent: Option<String>,
+    label: Option<String>,
+}
+
+/// `subagents/` 의 에이전트 전사마다 그 meta(없거나 읽지 못하면 None).
+fn read_agent_metas(sub_dir: &std::path::Path) -> std::collections::BTreeMap<String, Option<AgentMeta>> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(sub_dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let f = entry.path();
+        let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(aid) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl")) else {
+            continue;
+        };
+        let meta = std::fs::read_to_string(sub_dir.join(format!("agent-{aid}.meta.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .map(|v| {
+                let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+                AgentMeta { tool_use_id: s("toolUseId"), parent: s("parentAgentId"), label: s("description") }
+            });
+        out.insert(aid.to_string(), meta);
+    }
+    out
+}
+
+/// 에이전트마다 그것이 속한 본 세션의 턴 (순수). 부모 체인(`parent`)을 따라 올라가
+/// 본 세션이 띄운 에이전트의 `tool_use_id` 가 본 세션 아이템이면 그 아이템의 턴이다.
+/// meta 가 없거나 체인이 끊기거나 닿지 않으면 None(어느 턴인지 모른다).
+fn agent_turns(
+    main: &[TimelineItem],
+    metas: &std::collections::BTreeMap<String, Option<AgentMeta>>,
+) -> std::collections::BTreeMap<String, Option<u64>> {
+    let turn_of: std::collections::HashMap<&str, u64> =
+        main.iter().map(|i| (i.tool_call_id.as_str(), i.turn)).collect();
+    let root_turn = |aid: &str| -> Option<u64> {
+        let mut cur = aid;
+        // 체인 길이 상한 — 고장 난 meta 의 순환이 멈추게(실측 spawnDepth ≤ 2).
+        for _ in 0..64 {
+            let meta = metas.get(cur)?.as_ref()?;
+            match &meta.parent {
+                Some(p) => cur = p,
+                None => return turn_of.get(meta.tool_use_id.as_deref()?).copied(),
+            }
+        }
+        None
+    };
+    metas.keys().map(|aid| (aid.clone(), root_turn(aid))).collect()
+}
+
+/// 한 턴의 수정 조각을 화면 순서로 모은다 (순수).
+///
+/// 본 세션의 그 턴 아이템을 seq 순으로 두고, 각 아이템 바로 뒤에 그 호출이 띄운
+/// 에이전트의 수정을(그 에이전트 전사의 seq 순, 중첩은 다시 그 호출 뒤에) 끼운다 —
+/// 타임라인이 서브에이전트 그룹을 부모 항목 밑에 그리는 순서와 같다.
+///
+/// fork 에이전트는 부모의 대화를 이어받아 전사에 부모의 tool_use 를 **같은 id·같은
+/// 입력으로** 다시 적는다(2026-12-15 실측: 140개 세션 폴더, 같은 세션 안 두 전사에
+/// 나오는 id 1,177개 — 전부 fork 가 끼었고 입력이 전부 같다). 그 재기록은 그
+/// 에이전트의 수정이 아니므로, 이미 본(본 세션 전체 또는 먼저 모은 전사의) id 는
+/// 건너뛴다. 부모 호출을 찾지 못한 귀속 에이전트는 빠뜨리지 않고 끝에 둔다.
+fn assemble_turn(
+    main: &Recorded,
+    n: u64,
+    metas: &std::collections::BTreeMap<String, Option<AgentMeta>>,
+    agents: &std::collections::BTreeMap<String, Vec<TimelineItem>>,
+) -> Result<Vec<ChangeItem>, &'static str> {
+    let known = main.turns.contains(&n) || main.items.iter().any(|i| i.turn == n);
+    if !known {
+        return Err("Turn not found in the transcript");
+    }
+    struct Acc<'a> {
+        metas: &'a std::collections::BTreeMap<String, Option<AgentMeta>>,
+        agents: &'a std::collections::BTreeMap<String, Vec<TimelineItem>>,
+        /// (띄운 쪽 — None = 본 세션, 띄운 호출 id) → 에이전트들(id 순).
+        children: std::collections::HashMap<(Option<String>, String), Vec<String>>,
+        seen: std::collections::HashSet<String>,
+        emitted: std::collections::HashSet<String>,
+        out: Vec<ChangeItem>,
+    }
+    impl Acc<'_> {
+        fn push(&mut self, it: &TimelineItem, agent: Option<&str>) {
+            if it.diffs.is_empty() {
+                return;
+            }
+            let label = agent
+                .and_then(|a| self.metas.get(a).cloned().flatten())
+                .and_then(|m| m.label);
+            self.out.push(ChangeItem {
+                tool_call_id: it.tool_call_id.clone(),
+                turn: it.turn,
+                seq: it.seq,
+                title: it.title.clone(),
+                diffs: it.diffs.clone(),
+                agent: agent.map(str::to_string),
+                agent_label: label,
+            });
+        }
+        fn children_of(&mut self, owner: Option<&str>, call: &str) {
+            let key = (owner.map(str::to_string), call.to_string());
+            for aid in self.children.get(&key).cloned().unwrap_or_default() {
+                self.agent(&aid);
+            }
+        }
+        fn agent(&mut self, aid: &str) {
+            if !self.emitted.insert(aid.to_string()) {
+                return;
+            }
+            let mut items: Vec<&TimelineItem> = self.agents.get(aid).map(|v| v.iter().collect()).unwrap_or_default();
+            items.sort_by_key(|i| i.seq);
+            for it in items {
+                if !self.seen.insert(it.tool_call_id.clone()) {
+                    continue; // fork 의 재기록 — 원래 호출은 이미 그 자리에 있다
+                }
+                self.push(it, Some(aid));
+                self.children_of(Some(aid), &it.tool_call_id);
+            }
+        }
+    }
+    let mut children: std::collections::HashMap<(Option<String>, String), Vec<String>> =
+        std::collections::HashMap::new();
+    for aid in agents.keys() {
+        if let Some(Some(m)) = metas.get(aid) {
+            if let Some(t) = &m.tool_use_id {
+                children.entry((m.parent.clone(), t.clone())).or_default().push(aid.clone());
+            }
+        }
+    }
+    let mut acc = Acc {
+        metas,
+        agents,
+        children,
+        seen: main.items.iter().map(|i| i.tool_call_id.clone()).collect(),
+        emitted: std::collections::HashSet::new(),
+        out: Vec::new(),
+    };
+    let mut turn_items: Vec<&TimelineItem> = main.items.iter().filter(|i| i.turn == n).collect();
+    turn_items.sort_by_key(|i| i.seq);
+    for it in turn_items {
+        acc.push(it, None);
+        acc.children_of(None, &it.tool_call_id);
+    }
+    for aid in agents.keys() {
+        acc.agent(aid); // 띄운 호출을 기록에서 찾지 못한 귀속 에이전트 — 끝에 둔다
+    }
+    Ok(acc.out)
 }
 
 /// 한 기록(본 세션 또는 서브에이전트)의 아이템과 그 기록에 있는 턴 번호들.
@@ -290,42 +455,24 @@ fn read_transcript(project: &str, sid: &str, path: &std::path::Path) -> std::io:
     })
 }
 
-/// 주소가 가리키는 수정들을 고른다 (순수).
-///
-/// - 항목: 그 tool_call 하나(조각이 없어도 돌려준다 — "수정 조각이 없다"를 화면이
-///   말하게). 기록에 없으면 오류.
-/// - 턴: 그 턴의 조각 있는 아이템을 seq 순으로. 턴이 기록에 아예 없으면 오류 —
-///   "수정 없음"(빈 목록)과 "찾지 못함"을 화면이 구분해 말해야 한다(무음 유실 금지).
-fn select_changes(rec: &Recorded, addr: ChangeAddr<'_>) -> Result<Vec<ChangeItem>, &'static str> {
-    let to_change = |it: &TimelineItem| ChangeItem {
-        tool_call_id: it.tool_call_id.clone(),
-        turn: it.turn,
-        seq: it.seq,
-        title: it.title.clone(),
-        diffs: it.diffs.clone(),
-    };
-    match addr {
-        ChangeAddr::Item(id) => rec
-            .items
-            .iter()
-            .find(|i| i.tool_call_id == id)
-            .map(|it| vec![to_change(it)])
-            .ok_or("Timeline item not found in the transcript"),
-        ChangeAddr::Turn(n) => {
-            let known = rec.turns.contains(&n) || rec.items.iter().any(|i| i.turn == n);
-            if !known {
-                return Err("Turn not found in the transcript");
-            }
-            let mut out: Vec<ChangeItem> = rec
-                .items
-                .iter()
-                .filter(|i| i.turn == n && !i.diffs.is_empty())
-                .map(to_change)
-                .collect();
-            out.sort_by_key(|c| c.seq);
-            Ok(out)
-        }
-    }
+/// 항목 하나를 고른다 (순수) — 조각이 없어도 돌려준다("수정 조각이 없다"를 화면이
+/// 말하게). 기록에 없으면 오류(빈 목록으로 위장하지 않는다).
+fn select_item(rec: &Recorded, id: &str) -> Result<Vec<ChangeItem>, &'static str> {
+    rec.items
+        .iter()
+        .find(|i| i.tool_call_id == id)
+        .map(|it| {
+            vec![ChangeItem {
+                tool_call_id: it.tool_call_id.clone(),
+                turn: it.turn,
+                seq: it.seq,
+                title: it.title.clone(),
+                diffs: it.diffs.clone(),
+                agent: None,
+                agent_label: None,
+            }]
+        })
+        .ok_or("Timeline item not found in the transcript")
 }
 
 /// T04: 타임라인 수정 항목 하나 또는 한 턴의 수정들 — 리뷰 탭이 **주소로** 조회한다.
@@ -339,7 +486,11 @@ fn select_changes(rec: &Recorded, addr: ChangeAddr<'_>) -> Result<Vec<ChangeItem
 /// 2초 늦게 저장되므로 진행 중인 턴이 빠질 수 있다), 전사가 없으면(CLI 가 지웠으면)
 /// 저장 스냅샷(전문). 둘 다 없으면 오류.
 ///
-/// `tool_call_id` 와 `turn` 은 정확히 하나만 준다. 서브에이전트의 턴 묶음은 받지
+/// 턴 조회는 그 턴의 호출이 띄운 서브에이전트(중첩 포함)의 수정도 담는다 — 귀속은
+/// `subagents/agent-<id>.meta.json` 의 `toolUseId`·`parentAgentId` 로 하고([`agent_turns`]), 그 턴에 속한 에이전트의 전사만 읽는다. 어느 턴인지 모르는 에이전트
+/// 수는 응답이 알린다.
+///
+/// `tool_call_id` 와 `turn` 은 정확히 하나만 준다. `agent_id` 와 `turn` 은 함께 받지
 /// 않는다(서브에이전트 전사의 턴은 부모 턴과 번호가 다르다).
 #[tauri::command]
 pub async fn claude_change_items(
@@ -349,7 +500,7 @@ pub async fn claude_change_items(
     agent_id: Option<String>,
     tool_call_id: Option<String>,
     turn: Option<u64>,
-) -> Result<Vec<ChangeItem>, AppError> {
+) -> Result<ChangeItems, AppError> {
     // uuid·agent_id 는 경로 조각이 된다 — claude_item_detail 과 같은 방어선.
     if !core_lib::snapshot::is_safe_uuid(&uuid)
         || agent_id.as_deref().is_some_and(|a| !core_lib::snapshot::is_safe_uuid(a))
@@ -366,6 +517,8 @@ pub async fn claude_change_items(
                 .map_err(|e| AppError::new(io_message("Locate transcript", &e)))?,
             None => None,
         };
+        // 서브에이전트 전사가 있는 곳(본 세션 전사가 있을 때만).
+        let sub_dir = jsonl.as_ref().map(|j| j.with_extension("").join("subagents"));
         let rec = if let Some(aid) = &agent_id {
             let jsonl = jsonl.ok_or_else(|| AppError::new("Session transcript not found"))?;
             let path = jsonl
@@ -389,12 +542,29 @@ pub async fn claude_change_items(
                 .ok_or_else(|| AppError::new("Session transcript not found"))?;
             Recorded { turns: snap.turns.iter().map(|(k, _)| *k).collect(), items: snap.items }
         };
-        let addr = match (&tool_call_id, turn) {
-            (Some(id), _) => ChangeAddr::Item(id),
-            (None, Some(n)) => ChangeAddr::Turn(n),
+        let n = match (&tool_call_id, turn) {
+            (Some(id), _) => {
+                let items = select_item(&rec, id).map_err(AppError::new)?;
+                return Ok(ChangeItems { items, unattributed_agents: 0 });
+            }
+            (None, Some(n)) => n,
             (None, None) => unreachable!("checked above"),
         };
-        select_changes(&rec, addr).map_err(AppError::new)
+        let metas = sub_dir.as_deref().map(read_agent_metas).unwrap_or_default();
+        let turns = agent_turns(&rec.items, &metas);
+        let unattributed_agents = turns.values().filter(|t| t.is_none()).count();
+        let mut agents = std::collections::BTreeMap::new();
+        for (aid, t) in &turns {
+            if *t != Some(n) {
+                continue; // 다른 턴(또는 모르는 턴)의 에이전트 전사는 읽지 않는다
+            }
+            let Some(dir) = &sub_dir else { continue };
+            let sub = read_transcript(&project, aid, &dir.join(format!("agent-{aid}.jsonl")))
+                .map_err(|e| AppError::new(io_message("Read subagent transcript", &e)))?;
+            agents.insert(aid.clone(), sub.items);
+        }
+        let items = assemble_turn(&rec, n, &metas, &agents).map_err(AppError::new)?;
+        Ok(ChangeItems { items, unattributed_agents })
     })
     .await
     .map_err(|_| AppError::new("Change lookup task failed"))?
@@ -438,7 +608,10 @@ mod tests {
     }
 
     fn recorded() -> Recorded {
-        let path = std::env::temp_dir().join(format!("cw-change-items-{}.jsonl", std::process::id()));
+        // Tests run in parallel — each call its own file (a shared one races).
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let k = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("cw-change-items-{}-{k}.jsonl", std::process::id()));
         std::fs::File::create(&path).unwrap().write_all(fixture().as_bytes()).unwrap();
         let rec = read_transcript("/w", "11111111-2222-3333-4444-555555555555", &path).unwrap();
         let _ = std::fs::remove_file(&path);
@@ -448,29 +621,29 @@ mod tests {
     #[test]
     fn an_item_address_gives_that_items_fragments_as_recorded() {
         let rec = recorded();
-        let got = select_changes(&rec, ChangeAddr::Item("t-edit")).unwrap();
+        let got = select_item(&rec, "t-edit").unwrap();
         assert_eq!(got.len(), 1);
         let d = &got[0].diffs;
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].old_text.as_deref(), Some("let a = 1;\n"));
         assert_eq!(d[0].new_text, "let a = 2;\n");
         // Write: no prior text — the call's whole content.
-        let w = select_changes(&rec, ChangeAddr::Item("t-write")).unwrap();
+        let w = select_item(&rec, "t-write").unwrap();
         assert_eq!(w[0].diffs[0].old_text, None);
         assert_eq!(w[0].diffs[0].new_text, "# new\nbody\n");
         // MultiEdit: one fragment per edit, same path.
-        let m = select_changes(&rec, ChangeAddr::Item("t-multi")).unwrap();
+        let m = select_item(&rec, "t-multi").unwrap();
         assert_eq!(m[0].diffs.len(), 2);
     }
 
     #[test]
     fn an_item_that_is_not_in_the_record_is_an_error_not_an_empty_list() {
-        assert!(select_changes(&recorded(), ChangeAddr::Item("gone")).is_err());
+        assert!(select_item(&recorded(), "gone").is_err());
     }
 
     #[test]
     fn a_turn_gives_its_edits_in_order_keeping_repeat_edits_of_a_file_and_dropping_reads() {
-        let got = select_changes(&recorded(), ChangeAddr::Turn(1)).unwrap();
+        let got = assemble_turn(&recorded(), 1, &Default::default(), &Default::default()).unwrap();
         let ids: Vec<&str> = got.iter().map(|c| c.tool_call_id.as_str()).collect();
         assert_eq!(ids, ["t-edit", "t-write", "t-edit2"]);
         assert!(got.windows(2).all(|w| w[0].seq < w[1].seq));
@@ -479,7 +652,178 @@ mod tests {
     #[test]
     fn a_turn_without_edits_is_empty_but_an_unknown_turn_is_an_error() {
         let rec = recorded();
-        assert_eq!(select_changes(&rec, ChangeAddr::Turn(3)).unwrap(), vec![]);
-        assert!(select_changes(&rec, ChangeAddr::Turn(9)).is_err());
+        assert_eq!(assemble_turn(&rec, 3, &Default::default(), &Default::default()).unwrap(), vec![]);
+        assert!(assemble_turn(&rec, 9, &Default::default(), &Default::default()).is_err());
+    }
+
+    // ---- 턴의 서브에이전트 수정 ----
+
+    use std::collections::BTreeMap;
+
+    /// 매퍼를 거치지 않은 아이템(순수 함수 테스트용) — `edit` 이면 조각 하나.
+    fn ti(id: &str, turn: u64, seq: u64, edit: bool) -> TimelineItem {
+        let diffs = if edit {
+            serde_json::json!([{"path": format!("/w/{id}.ts"), "old_text": "o", "new_text": "n"}])
+        } else {
+            serde_json::json!([])
+        };
+        serde_json::from_value(serde_json::json!({
+            "session_id": "s", "tool_call_id": id, "turn": turn, "seq": seq, "kind": "edit",
+            "title": id, "locations": [], "project_label": null, "diffs": diffs,
+            "content_text": null, "raw_input": null, "agent_status": "completed",
+            "write_status": "none", "revision": 1
+        }))
+        .unwrap()
+    }
+    fn meta(tool: &str, parent: Option<&str>, label: &str) -> Option<AgentMeta> {
+        Some(AgentMeta {
+            tool_use_id: Some(tool.into()),
+            parent: parent.map(Into::into),
+            label: Some(label.into()),
+        })
+    }
+
+    /// 본 세션 턴 1: 수정 · Agent(A) · Agent(D) · Agent(F) · 수정, 턴 2: Agent(E).
+    /// A 는 수정과 Agent(B) 를 하고, B(중첩)는 수정한다. C 는 meta 가 없다. D 는 읽기만
+    /// 한다. F 는 fork — 본 세션의 `m-edit` 을 같은 id 로 다시 적고 자기 수정을 한다.
+    fn session() -> (Recorded, BTreeMap<String, Option<AgentMeta>>, BTreeMap<String, Vec<TimelineItem>>) {
+        let main = Recorded {
+            items: vec![
+                ti("m-edit", 1, 1, true),
+                ti("m-agentA", 1, 2, false),
+                ti("m-agentD", 1, 3, false),
+                ti("m-agentF", 1, 4, false),
+                ti("m-edit2", 1, 5, true),
+                ti("m-agentE", 2, 6, false),
+            ],
+            turns: vec![1, 2],
+        };
+        let metas: BTreeMap<_, _> = [
+            ("A", meta("m-agentA", None, "구현 A")),
+            ("B", meta("a-agentB", Some("A"), "중첩 B")),
+            ("C", None),
+            ("D", meta("m-agentD", None, "읽기 D")),
+            ("E", meta("m-agentE", None, "턴2 E")),
+            ("F", meta("m-agentF", None, "fork F")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let agents: BTreeMap<_, _> = [
+            // seq 순이 아닌 채로 — 모을 때 seq 순으로 둔다.
+            ("A", vec![ti("a-agentB", 1, 3, false), ti("a-edit", 1, 1, true), ti("a-read", 1, 2, false)]),
+            ("B", vec![ti("b-edit", 1, 1, true)]),
+            ("D", vec![ti("d-read", 1, 1, false)]),
+            ("F", vec![ti("m-edit", 1, 1, true), ti("f-edit", 1, 2, true)]),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        (main, metas, agents)
+    }
+
+    #[test]
+    fn an_agent_belongs_to_the_turn_of_the_call_that_spawned_it_nested_ones_through_their_parent() {
+        let (main, metas, _) = session();
+        let t = agent_turns(&main.items, &metas);
+        assert_eq!(t["A"], Some(1));
+        assert_eq!(t["B"], Some(1), "nested: B's parent A was spawned in turn 1");
+        assert_eq!(t["D"], Some(1));
+        assert_eq!(t["E"], Some(2));
+        assert_eq!(t["C"], None, "no meta → turn unknown");
+    }
+
+    #[test]
+    fn a_broken_or_cyclic_chain_has_no_turn() {
+        let metas: BTreeMap<_, _> = [
+            ("X".to_string(), meta("t", Some("Y"), "x")),
+            ("Y".to_string(), meta("t", Some("X"), "y")),
+            ("Z".to_string(), meta("t", Some("gone"), "z")),
+            ("W".to_string(), meta("not-in-main", None, "w")),
+        ]
+        .into_iter()
+        .collect();
+        let t = agent_turns(&[ti("t", 1, 1, false)], &metas);
+        assert!(t.values().all(Option::is_none), "{t:?}");
+    }
+
+    #[test]
+    fn a_turn_puts_its_agents_edits_right_after_the_call_that_spawned_them_in_time_order() {
+        let (main, metas, agents) = session();
+        // Only the turn-1 agents' transcripts are passed (what the command reads).
+        let agents: BTreeMap<_, _> = agents.into_iter().filter(|(k, _)| k != "E").collect();
+        let got = assemble_turn(&main, 1, &metas, &agents).unwrap();
+        let rows: Vec<(&str, Option<&str>, Option<&str>)> = got
+            .iter()
+            .map(|c| (c.tool_call_id.as_str(), c.agent.as_deref(), c.agent_label.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("m-edit", None, None),
+                ("a-edit", Some("A"), Some("구현 A")),
+                ("b-edit", Some("B"), Some("중첩 B")),
+                // D only read; F's copy of m-edit is a fork replay — only its own edit.
+                ("f-edit", Some("F"), Some("fork F")),
+                ("m-edit2", None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_turn_whose_only_edits_are_a_subagents_is_not_empty() {
+        let main = Recorded { items: vec![ti("m-agent", 1, 1, false)], turns: vec![1] };
+        let metas: BTreeMap<_, _> = [("A".to_string(), meta("m-agent", None, "a"))].into_iter().collect();
+        let agents: BTreeMap<_, _> = [("A".to_string(), vec![ti("a-edit", 1, 1, true)])].into_iter().collect();
+        let got = assemble_turn(&main, 1, &metas, &agents).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].agent.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn an_attributed_agent_whose_spawning_call_is_missing_is_still_listed_last() {
+        let main = Recorded { items: vec![ti("m-edit", 1, 1, true)], turns: vec![1] };
+        // B's parent A is in the turn but A's transcript lacks the call that spawned B.
+        let metas: BTreeMap<_, _> = [
+            ("A".to_string(), meta("m-edit", None, "a")),
+            ("B".to_string(), meta("lost-call", Some("A"), "b")),
+        ]
+        .into_iter()
+        .collect();
+        let agents: BTreeMap<_, _> = [
+            ("A".to_string(), vec![]),
+            ("B".to_string(), vec![ti("b-edit", 1, 1, true)]),
+        ]
+        .into_iter()
+        .collect();
+        let got = assemble_turn(&main, 1, &metas, &agents).unwrap();
+        let ids: Vec<&str> = got.iter().map(|c| c.tool_call_id.as_str()).collect();
+        assert_eq!(ids, ["m-edit", "b-edit"]);
+    }
+
+    #[test]
+    fn metas_are_read_per_agent_transcript_and_a_missing_meta_is_none() {
+        let dir = std::env::temp_dir().join(format!("cw-agent-metas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-a1.jsonl"), "").unwrap();
+        std::fs::write(
+            dir.join("agent-a1.meta.json"),
+            r#"{"agentType":"general-purpose","description":"구현","toolUseId":"toolu_1","spawnDepth":1}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("agent-a2.jsonl"), "").unwrap();
+        std::fs::write(
+            dir.join("agent-a2.meta.json"),
+            r#"{"description":"중첩","toolUseId":"toolu_2","parentAgentId":"a1"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("agent-old.jsonl"), "").unwrap(); // no meta (older CLI)
+        let m = read_agent_metas(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(m.len(), 3);
+        assert_eq!(m["a1"], meta("toolu_1", None, "구현"));
+        assert_eq!(m["a2"], meta("toolu_2", Some("a1"), "중첩"));
+        assert_eq!(m["old"], None);
     }
 }
