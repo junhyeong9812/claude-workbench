@@ -14,7 +14,7 @@ import type { IDockviewPanelProps } from "dockview-react";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import { ReviewPanel, FRAGMENT_NOTE, WRITE_NOTE } from "./ReviewPanel";
+import { ReviewPanel, FRAGMENT_NOTE, WRITE_NOTE, deferredView } from "./ReviewPanel";
 import { REVIEW_KIND, reviewPanelId, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
 import { openDiffPanel } from "../../state/diffPanels";
 import { isEphemeralParams } from "../../state/ephemeralPanels";
@@ -448,5 +448,58 @@ describe("big edits past the turn's body budget", () => {
     await mount({ kind: "item", session: SID, toolCallId: "t-big", agent: "a0b1c2d3" });
     expect(host.querySelector(".diff-review-view")?.textContent).toContain("본문이 너무 커서 불러오지 않습니다");
     expect(lookups()).toHaveLength(1);
+  });
+});
+
+describe("a deferred row while its body is being read", () => {
+  it("says it is loading — not that it is too big — until the read answers", async () => {
+    const BIG: ChangeItem = {
+      tool_call_id: "t-big",
+      turn: 3,
+      seq: 9,
+      title: "Write /w/big.json",
+      diffs: [],
+      deferred: true,
+      paths: ["/w/big.json"],
+      body_bytes: 6 * 1024 * 1024,
+    };
+    let release: (v: unknown) => void = () => {};
+    invoke.mockImplementation(async (_cmd: string, args: { turn: number | null }) => {
+      if (args.turn != null) return { items: [BIG], unattributed_agents: 0, body_budget: 5 * 1024 * 1024 };
+      return new Promise((r) => (release = r)); // the item read is still out
+    });
+    await mount(TURN);
+    const view = () => host.querySelector(".diff-review-view")?.textContent ?? "";
+    expect(view()).not.toContain("너무 커서");
+    expect(view()).toContain("불러오는 중");
+    await act(async () =>
+      release({
+        items: [edit("t-big", 9, "/w/big.json", null, "{}\n")],
+        unattributed_agents: 0,
+        body_budget: 5 * 1024 * 1024,
+      }),
+    );
+    await flush();
+    expect(view()).not.toContain("너무 커서");
+    expect(sides()).toEqual(["", "{}"]);
+  });
+});
+
+describe("deferredView — what a deferred row shows (pure)", () => {
+  const row = { deferred: true, fragment: 1, bodyBytes: 9 } as const;
+  const idle = { value: null, sig: null, error: null, loading: false, attempted: false, at: null };
+  const done = (deferred: boolean) => ({ ...idle, attempted: true, value: [{ deferred, bodyBytes: 9 }] });
+  it("a scope that reads bodies: not read yet or reading → loading, whatever the entry", () => {
+    expect(deferredView(row, null, true).kind).toBe("loading");
+    expect(deferredView(row, idle, true).kind).toBe("loading");
+    expect(deferredView(row, { ...idle, loading: true, attempted: true }, true).kind).toBe("loading");
+  });
+  it("failed → failed; read → ready; read but still over the budget → too big", () => {
+    expect(deferredView(row, { ...idle, attempted: true, error: "x" }, true).kind).toBe("failed");
+    expect(deferredView(row, done(false), true).kind).toBe("ready");
+    expect(deferredView(row, done(true), true)).toEqual({ kind: "tooBig", bytes: 9 });
+  });
+  it("a scope that does not read bodies (an item tab): a deferred row is too big", () => {
+    expect(deferredView(row, null, false)).toEqual({ kind: "tooBig", bytes: 9 });
   });
 });

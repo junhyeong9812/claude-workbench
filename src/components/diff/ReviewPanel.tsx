@@ -343,6 +343,7 @@ export function ReviewView({
             <ChangeDiff
               change={currentChange}
               body={bodyEntry}
+              readsBodies={scope.kind === "turn"}
               budget={value.kind === "timeline" ? value.budget : 0}
               onRefresh={currentChange.deferred && bodyKey ? fetchBody : fetchList}
             />
@@ -494,6 +495,39 @@ function ChangeRow({
 
 const fmtMB = (n: number): string => `${(n / 1024 / 1024).toFixed(1)}MB`;
 
+/** What a row whose body was left out of the answer shows. */
+export type DeferredView =
+  /** Not read yet, or being read. */
+  | { kind: "loading" }
+  | { kind: "failed"; error: string }
+  /** Read: the fragment to draw. */
+  | { kind: "ready"; change: Pick<TimelineChange, "deferred" | "bodyBytes"> }
+  /** Read again and this call alone is over the budget (or the scope reads no bodies). */
+  | { kind: "tooBig"; bytes: number | null }
+  /** Read, but the fragment is not in what came back. */
+  | { kind: "missing" };
+
+/**
+ * Decide a deferred row's view (pure). `readsBodies` = this scope reads a left-out
+ * call by address when chosen (a turn); an item tab does not — its answer IS that
+ * call, so a deferred row there is over the budget alone. "Too big" is said only
+ * when that is known: the call's own read came back deferred too.
+ */
+export function deferredView<C extends Pick<TimelineChange, "deferred" | "bodyBytes">>(
+  row: { fragment: number; bodyBytes: number | null },
+  body: Fetched<C[]> | null,
+  readsBodies: boolean,
+): DeferredView {
+  if (!readsBodies) return { kind: "tooBig", bytes: row.bodyBytes };
+  if (body?.value) {
+    const got = body.value[row.fragment - 1];
+    if (!got) return { kind: "missing" };
+    return got.deferred ? { kind: "tooBig", bytes: got.bodyBytes } : { kind: "ready", change: got };
+  }
+  if (body?.error) return { kind: "failed", error: body.error };
+  return { kind: "loading" };
+}
+
 /**
  * The shown edit fragment: the call's own two strings. A call left out of the
  * answer shows its fetched body (`body` — read by address when chosen), or,
@@ -503,25 +537,27 @@ const fmtMB = (n: number): string => `${(n / 1024 / 1024).toFixed(1)}MB`;
 function ChangeDiff({
   change,
   body,
+  readsBodies,
   budget,
   onRefresh,
 }: {
   change: TimelineChange;
   body: Fetched<TimelineChange[]> | null;
+  /** This scope reads a left-out call by address when chosen (a turn). */
+  readsBodies: boolean;
   budget: number;
   onRefresh: () => void;
 }) {
-  const fetched = body?.value?.[change.fragment - 1] ?? null;
-  const shown = change.deferred ? fetched : change;
-  const pair = useMemo(() => (shown && !shown.deferred ? changePair(shown) : null), [shown]);
-  if (change.deferred && body?.value && !fetched)
+  const view = change.deferred ? deferredView(change, body, readsBodies) : null;
+  const shown = view ? (view.kind === "ready" ? (view.change as TimelineChange) : null) : change;
+  const pair = useMemo(() => (shown ? changePair(shown) : null), [shown]);
+  if (view?.kind === "missing")
     return <div className="diff-review-msg">다시 읽은 기록에서 이 조각을 찾지 못했습니다</div>;
-  const tooBig = change.deferred && (!body || fetched?.deferred);
-  if (tooBig) {
-    const size = (fetched ?? change).bodyBytes;
+  if (view?.kind === "tooBig") {
     return (
       <div className="diff-review-msg">
-        본문이 너무 커서 불러오지 않습니다 — {size != null ? fmtMB(size) : "크기 모름"} (상한 {fmtMB(budget)})
+        본문이 너무 커서 불러오지 않습니다 — {view.bytes != null ? fmtMB(view.bytes) : "크기 모름"} (상한{" "}
+        {fmtMB(budget)})
       </div>
     );
   }
@@ -529,7 +565,7 @@ function ChangeDiff({
     <DiffView
       path={change.path}
       pair={pair}
-      error={change.deferred ? (body?.error ?? null) : null}
+      error={view?.kind === "failed" ? view.error : null}
       onRefresh={onRefresh}
       absentLeftNote={NO_PRIOR_TEXT}
       title={
