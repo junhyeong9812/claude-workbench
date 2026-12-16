@@ -4,7 +4,7 @@ import { lineHunks, splitLines, type LineHunk } from "./lineDiff";
 
 /**
  * The reference a review tab's "이 변경에 대해 묻기" puts into a session's input
- * (T05): which change (its id, or for a branch the real base and both ends),
+ * (T05): which change (its id — a branch's from the real ends — and its range),
  * where (`file:lines`), and an excerpt of what changed. Not a question — the
  * user types one after it and sends it themselves. Pure.
  */
@@ -217,8 +217,14 @@ function gitLines(src: Extract<ReferenceSource, { kind: "git" }>, selection: Dif
       lines.push(`범위: 커밋 ${short(scope.hash)} (부모 ${left} ↔ ${right}) · 저장소 ${root}`);
       break;
     case "branch": {
-      // Not the id's `@{base}` — a placeholder git does not know. The answer's
-      // real base and both ends name the range.
+      // Not the tab id's `@{base}` — a placeholder git does not know. The range
+      // id is built from the answer's full hashes (spec §0 `range:<root>:<base>..<head>`);
+      // with an end that is not a commit there is no id to give.
+      lines.push(
+        list.left.kind === "commit" && list.right.kind === "commit"
+          ? `변경 id: range:${root}:${list.left.hash}..${list.right.hash}`
+          : "변경 id: 없음 — 범위의 한쪽 끝(merge-base 또는 HEAD)이 커밋이 아니라 범위 id 를 만들 수 없습니다",
+      );
       const base = list.base_ref?.name ?? "기준 브랜치(알 수 없음)";
       const branch = src.branch ? `브랜치 ${src.branch}` : "현재 HEAD";
       lines.push(`범위: ${branch} — ${base} 대비 · merge-base ${left}..HEAD ${right} · 저장소 ${root}`);

@@ -302,7 +302,7 @@ describe("what each scope's reference must say (spec §9 T05)", () => {
     expect(r).not.toMatch(/x\.ts:\d/);
   });
 
-  it("each git scope has its id (or, for a branch, its real ends) and a file:lines; a branch never @{base}", () => {
+  it("each git scope has its id (a branch: range with the real ends) and a file:lines; a branch never @{base}", () => {
     const wt = changeReference(git(), null);
     expect(wt).toContain("변경 id: worktree:/r\n");
     expect(wt).toContain("위치: src/a.ts:1 ");
@@ -316,7 +316,8 @@ describe("what each scope's reference must say (spec §9 T05)", () => {
     const branch = changeReference(git({ scope: { kind: "branch" }, branch: "feat", list: branchList }), null);
     expect(branch).toContain(`브랜치 feat — main 대비 · merge-base ${P.slice(0, 8)}..HEAD ${H.slice(0, 8)}`);
     expect(branch).toContain("위치: src/a.ts:1 ");
-    expect(branch).not.toMatch(/@\{base\}|range:/);
+    expect(branch).toContain(`변경 id: range:/r:${P}..${H}\n`);
+    expect(branch).not.toContain("@{base}");
   });
 
   it("a branch with no known base and a detached HEAD says so rather than invent one", () => {

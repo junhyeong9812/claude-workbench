@@ -315,6 +315,7 @@ describe("a git change goes to this surface's Claude session of that repository"
     await click(ASK);
     const t = injected()!.text;
     expect(t).toContain(`브랜치 feature/x — origin/main 대비 · merge-base bbbbbbbb..HEAD ${H.slice(0, 8)}`);
+    expect(t).toContain(`변경 id: range:/r:${"b".repeat(40)}..${H}\n`);
     expect(t).not.toContain("@{base}");
   });
 

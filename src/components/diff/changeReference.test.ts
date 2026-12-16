@@ -1,6 +1,6 @@
 /**
  * The reference "이 변경에 대해 묻기" fills into a session's input (T05): it
- * names the change (its id — or, for a branch, the real base and both ends),
+ * names the change (its id — a branch's from the real ends, with its base),
  * the place (`file:lines`, or fragment lines for a timeline edit), and an
  * excerpt capped in size that says when it was cut. It carries no question, and
  * whatever bytes the excerpt holds, the paste it becomes cannot end early or
@@ -140,7 +140,7 @@ describe("each scope names its change", () => {
     expect(r).toContain(`위치: src/a.ts:2–4 (이후 = ${H.slice(0, 8)} 의 줄`);
   });
 
-  it("a branch: the answer's real base and both short hashes — never the id's @{base}", () => {
+  it("a branch: its id is range:<root>:<merge-base>..<HEAD> with the answer's full hashes, plus the real base and both short hashes — never @{base}", () => {
     const r = changeReference(
       git({
         scope: { kind: "branch" },
@@ -157,8 +157,23 @@ describe("each scope names its change", () => {
     expect(r).toContain(
       `범위: 브랜치 feature/x — origin/main 대비 · merge-base ${P.slice(0, 8)}..HEAD ${H.slice(0, 8)} · 저장소 /r\n`,
     );
+    expect(r).toContain(`변경 id: range:/r:${P}..${H}\n`);
     expect(r).not.toContain("@{base}");
-    expect(r).not.toContain("range:");
+  });
+
+  it("a branch whose end is not a commit (no merge-base / no HEAD) has no id, and says why — never a made-up range", () => {
+    for (const [left, right] of [
+      [{ kind: "absent" as const }, { kind: "commit" as const, hash: H }],
+      [{ kind: "commit" as const, hash: P }, { kind: "absent" as const }],
+    ]) {
+      const r = changeReference(
+        git({ scope: { kind: "branch" }, branch: "feature/x", list: { left, right, base_ref: null, files: [] } }),
+        null,
+      );
+      expect(r).toContain("변경 id: 없음 — 범위의 한쪽 끝(merge-base 또는 HEAD)이 커밋이 아니라 범위 id 를 만들 수 없습니다\n");
+      expect(r).not.toContain("range:");
+      expect(r).not.toContain("@{base}");
+    }
   });
 
   it("a deleted file points at the before side's lines, a renamed file names both paths", () => {
