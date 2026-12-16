@@ -376,3 +376,58 @@ describe("it refuses, and says why, rather than drop or misplace a fill", () => 
     expect(notes()).not.toContain("채우는 중");
   });
 });
+
+describe("more of where it goes, and one ask at a time (test worker)", () => {
+  it("a subagent's item goes to the session the conversation is with (scope.session), not the agent", async () => {
+    dock([claude("claude-agent", "a0b1c2", "/w"), claude("claude-m-1", SID, "/w")]);
+    answer({
+      claude_change_items: {
+        ...ITEM_ANSWER,
+        items: [{ ...ITEM_ANSWER.items[0], agent: "a0b1c2", agent_label: "구현 워커" }],
+      },
+    });
+    await mount({ ...ITEM, agent: "a0b1c2" } as ReviewScope, "/w");
+    await click(ASK);
+    expect(injected()).toMatchObject({ uuid: SID, mode: "fill" });
+    expect(injected()!.text).toContain("서브에이전트 구현 워커 (a0b1c2) 가 한 수정\n");
+    expect(useAppStore.getState().focusSessionRequest?.uuid).toBe(SID);
+  });
+
+  it("a session of a sibling folder that only shares the name prefix (/r2 for /r) is not this repository's", async () => {
+    dock([claude("claude-m-1", SID, "/r2")]);
+    worktree();
+    await mount({ kind: "worktree" });
+    await click(ASK);
+    expect(injected()).toBeNull();
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("이 프로젝트에 열린 Claude 세션이 없습니다");
+  });
+
+  it("while a fill is pending the button is off, and clicking again makes no second request", async () => {
+    dock([claude("claude-m-1", SID)]);
+    worktree();
+    await mount({ kind: "worktree" });
+    await click(ASK);
+    const first = injected();
+    expect(button(ASK)?.disabled).toBe(true);
+    await click(ASK);
+    expect(injected()).toBe(first);
+    expect(notes()).not.toContain("다른 입력 채우기가");
+  });
+
+  it("the reference that is filled is exactly what the tab built — every request this tab makes is mode fill", async () => {
+    dock([claude("claude-m-1", SID)]);
+    worktree();
+    await mount({ kind: "worktree" });
+    const seen: unknown[] = [];
+    const off = useAppStore.subscribe((s) => {
+      if (s.claudeInjectRequest) seen.push(s.claudeInjectRequest);
+    });
+    await click(ASK);
+    await click("취소");
+    await click(ASK);
+    off();
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    for (const r of seen) expect(r).toMatchObject({ uuid: SID, mode: "fill" });
+    expect(writes()).toHaveLength(0);
+  });
+});
