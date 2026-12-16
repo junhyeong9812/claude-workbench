@@ -61,6 +61,11 @@ export function useSurfaceId(): SurfaceId {
   return useSurface().surfaceId;
 }
 
+/** 이 표면의 식별자, 표면 밖(팝아웃 창의 dock)이면 null — 창 사이를 오가는 패널이 쓴다. */
+export function useSurfaceIdOrNull(): SurfaceId | null {
+  return useContext(SurfaceContext)?.surfaceId ?? null;
+}
+
 /**
  * 현재 "활성 표면"의 id — 요청버스 발행(§P2)이 라우팅 키로 실어 보내는 값.
  *

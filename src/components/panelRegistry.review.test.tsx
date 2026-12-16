@@ -22,3 +22,12 @@ describe("panel registry — the review tab is a known component", () => {
     expect(reg.diff).toBe(DiffPanel);
   });
 });
+
+describe("panel registry — the viewer tab is a known component (T06)", () => {
+  it("the viewer kind is built by ViewerPanel", async () => {
+    const { ViewerPanel } = await import("./ViewerPanel");
+    const { VIEWER_KIND } = await import("../state/viewerPanels");
+    expect(VIEWER_KIND).toBe("viewer");
+    expect((components as Record<string, unknown>)[VIEWER_KIND]).toBe(ViewerPanel);
+  });
+});

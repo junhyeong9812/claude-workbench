@@ -18,6 +18,7 @@ import {
 import { resolveVisibleDual } from "./dualSurface";
 import { resolveLayerMode } from "./layerRouting";
 import { reviewPanelId, type ReviewScope } from "./reviewScope";
+import type { ViewerRequest } from "./viewerPanels";
 import { basename } from "../utils/path";
 
 /** Clamp a font size to the allowed range (also normalizes NaN). */
@@ -54,6 +55,7 @@ function bumpCounter(slots: SurfaceCounters, surfaceId: SurfaceId): SurfaceCount
 function clearSecondarySlots(s: {
   editorOpenRequest: SurfaceSlots<{ path: string }>;
   diffRequest: SurfaceSlots<DiffSpec>;
+  viewerRequest: SurfaceSlots<ViewerRequest>;
   claudeOpenRequest: SurfaceSlots<{ project: string; seed?: string; title?: string; referencePanelId?: string; model?: string; effort?: string }>;
   codexOpenRequest: SurfaceSlots<{ project: string; model?: string; effort?: string }>;
   runRequest: SurfaceSlots<{ project: string; cmd: string; title: string }>;
@@ -63,6 +65,7 @@ function clearSecondarySlots(s: {
   return {
     editorOpenRequest: { ...s.editorOpenRequest, secondary: null },
     diffRequest: { ...s.diffRequest, secondary: null },
+    viewerRequest: { ...s.viewerRequest, secondary: null },
     claudeOpenRequest: { ...s.claudeOpenRequest, secondary: null },
     codexOpenRequest: { ...s.codexOpenRequest, secondary: null },
     runRequest: { ...s.runRequest, secondary: null },
@@ -443,6 +446,9 @@ interface AppState {
   peekFile: string | null;
   /** Optional 1-based line to scroll to in the peek viewer (content-search jump). */
   peekLine: number | null;
+  /** The file each surface's preview tab is showing while it is on screen (the
+   * tree highlights that row), or null. Written by the viewer tab. Transient. */
+  previewPath: SurfaceSlots<string>;
   /** Git history viewer state: a commit selected in the Git panel, shown as a
    * SECOND sidebar listing that commit's changed files (next to the main sidebar),
    * or null (closed). Transient. */
@@ -479,6 +485,8 @@ interface AppState {
   editorOpenRequest: SurfaceSlots<{ path: string }>;
   /** A request to open a diff panel (consumed by MainArea), or null. Transient. */
   diffRequest: SurfaceSlots<DiffSpec>;
+  /** A request to open files in viewer tabs (consumed by MainArea). Transient. */
+  viewerRequest: SurfaceSlots<ViewerRequest>;
   /** A request to open a new Claude session bound to `project` (consumed by
    * MainArea, which owns the dockview api), or null. Transient — used by the
    * worktree panel's one-click "Claude 열기" and review mode (`seed`/`title`:
@@ -739,6 +747,8 @@ interface AppState {
   setTreeCursor: (path: string | null) => void;
   /** Open/close the peek viewer on a file (null closes it). */
   setPeekFile: (path: string | null, line?: number) => void;
+  /** Record which file a surface's on-screen preview tab shows (null = none). */
+  setPreviewPath: (path: string | null, surfaceId: SurfaceId) => void;
   /** Open the commit-files sidebar for a commit (closes any prior file view). */
   /** `surfaceId` = the requesting surface (default primary — an origin-less caller). */
   openGitHistory: (root: string, commit: string, surfaceId?: SurfaceId, rootIsRepo?: boolean) => void;
@@ -758,6 +768,8 @@ interface AppState {
   requestEditorOpen: (path: string | null, surfaceId?: SurfaceId) => void;
   /** Request opening a diff panel (MainArea consumes + clears with null). */
   requestDiff: (spec: DiffSpec | null, surfaceId?: SurfaceId) => void;
+  /** Request opening files in viewer tabs (MainArea consumes + clears with null). */
+  requestViewer: (req: ViewerRequest | null, surfaceId?: SurfaceId) => void;
   /** Request opening a new Claude session in `project` (MainArea consumes + clears).
    * Optional `seed`/`title` pre-seed a review session. */
   requestClaudeOpen: (
@@ -938,10 +950,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   treeCursor: null,
   peekFile: null,
   peekLine: null,
+  previewPath: noSlots(),
   gitHistory: null,
   gitHistoryFile: null,
   editorOpenRequest: noSlots(),
   diffRequest: noSlots(),
+  viewerRequest: noSlots(),
   claudeOpenRequest: noSlots(),
   codexOpenRequest: noSlots(),
   claudeInjectRequest: null,
@@ -1186,6 +1200,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setTreeCursor: (path) => set({ treeCursor: path }),
   setPeekFile: (path, line) => set({ peekFile: path, peekLine: line ?? null }),
+  setPreviewPath: (path, surfaceId) =>
+    set((s) => ({ previewPath: putSlot(s.previewPath, surfaceId, path) })),
   openGitHistory: (root, commit, surfaceId = "primary", rootIsRepo = true) =>
     set({ gitHistory: { root, commit, surfaceId, rootIsRepo }, gitHistoryFile: null }),
   closeGitHistory: () => set({ gitHistory: null, gitHistoryFile: null }),
@@ -1203,6 +1219,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ editorOpenRequest: putSlot(s.editorOpenRequest, surfaceId, path === null ? null : { path }) })),
   requestDiff: (spec, surfaceId = "primary") =>
     set((s) => ({ diffRequest: putSlot(s.diffRequest, surfaceId, spec) })),
+  requestViewer: (req, surfaceId = "primary") =>
+    set((s) => ({ viewerRequest: putSlot(s.viewerRequest, surfaceId, req) })),
   requestClaudeOpen: (req, surfaceId = "primary") =>
     set((s) => ({ claudeOpenRequest: putSlot(s.claudeOpenRequest, surfaceId, req) })),
   requestCodexOpen: (req, surfaceId = "primary") =>

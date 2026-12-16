@@ -1566,6 +1566,18 @@ body {
 .peek-viewer:focus {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
+/* 뷰어 탭(ViewerPanel)의 뿌리 — dock 패널을 꽉 채운다. */
+.peek-panel {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+/* 미리보기 탭의 제목은 기울임 — 다른 파일을 고르면 이 탭이 바뀐다는 표시. */
+.main-area .dv-default-tab[data-viewer-preview] .dv-default-tab-content {
+  font-style: italic;
+}
 /* 작업 영역 OS 드롭 다중 파일 탭 (workarea-drop-view). */
 .peek-tabs {
   display: flex;

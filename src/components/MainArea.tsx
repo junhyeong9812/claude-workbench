@@ -10,6 +10,7 @@ import { CloseSessionModal } from "./CloseSessionModal";
 import { emit, listen } from "@tauri-apps/api/event";
 import { useAppStore } from "../state/store";
 import { openDiffPanel } from "../state/diffPanels";
+import { focusViewer, forgetDropped, openViewer } from "../state/viewerPanels";
 import { useSurfaceProject, useSurfaceId } from "../state/surfaceContext";
 import { useClaudeUi } from "../state/claudeUi";
 import { recallArea, forgetArea, type PanelArea } from "../state/panelFocus";
@@ -116,6 +117,8 @@ export function MainArea({
   const requestEditorOpen = useAppStore((s) => s.requestEditorOpen);
   const diffRequest = useAppStore((s) => s.diffRequest);
   const requestDiff = useAppStore((s) => s.requestDiff);
+  const viewerRequest = useAppStore((s) => s.viewerRequest);
+  const requestViewer = useAppStore((s) => s.requestViewer);
   const claudeOpenRequest = useAppStore((s) => s.claudeOpenRequest);
   const requestClaudeOpen = useAppStore((s) => s.requestClaudeOpen);
   const codexOpenRequest = useAppStore((s) => s.codexOpenRequest);
@@ -203,6 +206,9 @@ export function MainArea({
     api.onDidRemovePanel((panel) => {
       // Drop this panel's remembered focus area (closed for good — not a switch).
       forgetArea(panel.id);
+      // A closed drop tab lets go of its in-memory content (a drop tab never
+      // transfers, so this removal is always a real close).
+      forgetDropped(panel.params);
       const params = panel.params as { kind?: string; sessionId?: number } | undefined;
       if (typeof params?.sessionId !== "number") return;
       // A *transfer* to another window removes the panel here but the session must
@@ -428,6 +434,27 @@ export function MainArea({
     openDiffPanel(api, spec);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [diffRequest, activeProject, layerMode]);
+
+  // Open files in viewer tabs (tree / search / archive / OS drop / commit files) —
+  // in this surface's dock: the preview tab is reused, a pinned tab of the same
+  // address is activated. Same front-layer gate as the diff request (App flips a
+  // dev-front project to integrated for it). Focus moves only when asked (Enter /
+  // Ctrl+→) — browsing with ↑/↓ keeps it in the tree.
+  useEffect(() => {
+    if (!integratedIsFront(layerMode)) return;
+    const req = viewerRequest[mySurfaceId];
+    if (!req) return;
+    const api = apiRef.current;
+    if (!api) return;
+    requestViewer(null, mySurfaceId);
+    const id = openViewer(
+      api,
+      req,
+      () => `viewer-${isPrimary ? "m" : "s"}-${Date.now()}-${++counterRef.current}`,
+    );
+    if (id && req.focus) focusViewer(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewerRequest, apiReady, activeProject, layerMode]);
 
   // Open a new Claude session bound to a specific project when requested (the
   // worktree panel's one-click "Claude 열기"). A fresh loadSessionId seeds a new
