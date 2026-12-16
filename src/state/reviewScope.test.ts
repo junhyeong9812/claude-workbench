@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { changeId, reviewPanelId, type ReviewScope } from "./reviewScope";
+import {
+  changeId,
+  isTimelineScope,
+  itemReview,
+  relistOn,
+  reviewPanelId,
+  timelineReview,
+  turnReview,
+  turnReviewSession,
+  type ReviewScope,
+} from "./reviewScope";
 
 describe("changeId — made from the address only", () => {
   it("writes the three scopes in the agreed form", () => {
@@ -73,5 +83,120 @@ describe("changeId — a ':' in the repository path does not make two changes sh
     for (const r of roots) {
       for (const s of scopes) expect(changeId(r, JSON.parse(JSON.stringify(s)))).toBe(changeId(r, s));
     }
+  });
+});
+
+// ---- T04: timeline scopes (an edit item, a turn) ----
+
+const SID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+
+describe("changeId — a timeline change is named by its session and tool call (or turn) only", () => {
+  it("writes the item and turn ids in the agreed form", () => {
+    expect(changeId("/p", { kind: "item", session: SID, toolCallId: "toolu_1" })).toBe(`${SID}:toolu_1`);
+    expect(changeId("/p", { kind: "turn", session: SID, turn: 7 })).toBe(`turn:${SID}:7`);
+  });
+
+  it("the same item keeps its id whatever its content, size, title or order is", () => {
+    // What a timeline item carries besides its address changes (a growing turn,
+    // a retitled row, another fragment count); none of it may reach the id.
+    const extra = {
+      kind: "item",
+      session: SID,
+      toolCallId: "toolu_1",
+      diffs: 3,
+      title: "Edit a.ts",
+      seq: 42,
+      text: "let a = 1;",
+    } as unknown as ReviewScope;
+    expect(changeId("/p", extra)).toBe(changeId("/p", { kind: "item", session: SID, toolCallId: "toolu_1" }));
+    const turnExtra = { kind: "turn", session: SID, turn: 7, edits: 12 } as unknown as ReviewScope;
+    expect(changeId("/p", turnExtra)).toBe(`turn:${SID}:7`);
+  });
+
+  it("where the record lives (project, subagent) is not part of the name", () => {
+    const main = { kind: "item", session: SID, toolCallId: "toolu_1" } as const;
+    expect(changeId("/a", main)).toBe(changeId("/b", main));
+    expect(changeId("/a", { ...main, agent: "a0b1c2" })).toBe(changeId("/a", main));
+  });
+
+  it("never collides with a git scope's id or with another session's", () => {
+    const ids = [
+      changeId("/p", { kind: "item", session: SID, toolCallId: "t" }),
+      changeId("/p", { kind: "item", session: "other", toolCallId: "t" }),
+      changeId("/p", { kind: "turn", session: SID, turn: 1 }),
+      changeId("/p", { kind: "turn", session: SID, turn: 2 }),
+      changeId("/p", { kind: "worktree" }),
+      changeId("/p", { kind: "commit", hash: "t" }),
+      changeId("/p", { kind: "branch" }),
+    ];
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("the review tab id is the change id with the panel kind in front", () => {
+    expect(reviewPanelId("/p", { kind: "turn", session: SID, turn: 3 })).toBe(`review:turn:${SID}:3`);
+  });
+});
+
+describe("relistOn — timeline changes are not re-read by being shown", () => {
+  it("an item is a fixed change: never re-read", () => {
+    const item: ReviewScope = { kind: "item", session: SID, toolCallId: "t" };
+    expect(relistOn(item, { type: "rerequest" })).toBe(false);
+    expect(relistOn(item, { type: "visibility", isVisible: true })).toBe(false);
+  });
+
+  it("a turn is re-read only when asked for again (the turn in progress grows)", () => {
+    const turn: ReviewScope = { kind: "turn", session: SID, turn: 2 };
+    expect(relistOn(turn, { type: "rerequest" })).toBe(true);
+    expect(relistOn(turn, { type: "visibility", isVisible: true })).toBe(false);
+  });
+
+  it("the git scopes keep their rules", () => {
+    expect(relistOn({ kind: "worktree" }, { type: "visibility", isVisible: true })).toBe(true);
+    expect(relistOn({ kind: "commit", hash: "h" }, { type: "rerequest" })).toBe(false);
+  });
+});
+
+describe("timeline review requests", () => {
+  const item = { session_id: SID, tool_call_id: "toolu_9", diffs: [{ path: "/w/src/a.ts" }] };
+
+  it("an item asks for its address in the session's project, titled by its file", () => {
+    expect(itemReview("/w", item)).toEqual({
+      title: "diff · a.ts",
+      cwd: "/w",
+      scope: { kind: "item", session: SID, toolCallId: "toolu_9" },
+    });
+  });
+
+  it("a subagent's item says which transcript holds it", () => {
+    expect(itemReview("/w", item, "a0b1").scope).toEqual({
+      kind: "item",
+      session: SID,
+      toolCallId: "toolu_9",
+      agent: "a0b1",
+    });
+  });
+
+  it("a turn asks for the session and the turn number", () => {
+    expect(turnReview("/w", SID, 4)).toEqual({
+      title: "diff · 턴 4",
+      cwd: "/w",
+      scope: { kind: "turn", session: SID, turn: 4 },
+    });
+    expect(timelineReview("/w", { kind: "turn", session: SID, turn: 4 })).toEqual(turnReview("/w", SID, 4));
+    expect(timelineReview("/w", { kind: "item", item, agent: "x" })).toEqual(itemReview("/w", item, "x"));
+  });
+
+  it("only the timeline scopes are timeline scopes", () => {
+    expect(isTimelineScope({ kind: "item", session: SID, toolCallId: "t" })).toBe(true);
+    expect(isTimelineScope({ kind: "turn", session: SID, turn: 1 })).toBe(true);
+    expect(isTimelineScope({ kind: "worktree" })).toBe(false);
+  });
+
+  it("a turn has an entry point only when one of its items edited a file", () => {
+    const read = { session_id: SID, diffs: [] };
+    const edit = { session_id: SID, diffs: [{}] };
+    expect(turnReviewSession([])).toBeNull();
+    expect(turnReviewSession([read, read])).toBeNull();
+    expect(turnReviewSession([read, edit])).toBe(SID);
   });
 });

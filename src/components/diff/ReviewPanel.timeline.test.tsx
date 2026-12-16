@@ -1,0 +1,242 @@
+/**
+ * Review tab over a timeline scope (T04): one edit item, or one turn's edits,
+ * read by address from the session's record. Checked here: the list is change
+ * (fragment) rows with order · file · ±, the diff view gets the call's two
+ * strings, the screen says it is a fragment comparison (and what a Write's side
+ * is), a record that cannot be read is said, a fixed change is not re-read by
+ * being shown, and a restored / transferred tab reopens from its params alone.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { IDockviewPanelProps } from "dockview-react";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+import { ReviewPanel, FRAGMENT_NOTE, TURN_SUBAGENT_NOTE, WRITE_NOTE } from "./ReviewPanel";
+import { REVIEW_KIND, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
+import { isEphemeralParams } from "../../state/ephemeralPanels";
+import { useAppStore } from "../../state/store";
+import type { ChangeItem } from "./timelineChanges";
+
+class NoopResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+const emptyRects = Object.assign([] as unknown as DOMRectList, { item: () => null });
+Range.prototype.getClientRects = () => emptyRects;
+Range.prototype.getBoundingClientRect = () => new DOMRect();
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const SID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+const ITEM: ReviewScope = { kind: "item", session: SID, toolCallId: "t-edit" };
+const TURN: ReviewScope = { kind: "turn", session: SID, turn: 3 };
+
+const edit = (id: string, seq: number, path: string, old: string | null, neu: string): ChangeItem => ({
+  tool_call_id: id,
+  turn: 3,
+  seq,
+  title: id,
+  diffs: [{ path, old_text: old, new_text: neu }],
+});
+const TURN_ITEMS: ChangeItem[] = [
+  edit("t-edit", 1, "/w/src/a.ts", "let a = 1;\n", "let a = 2;\n"),
+  edit("t-write", 2, "/w/new.md", null, "# new\nbody\n"),
+  edit("t-edit2", 3, "/w/src/a.ts", "let a = 2;\n", "let a = 3;\nlet b = 4;\n"),
+];
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = NoopResizeObserver;
+  invoke.mockReset();
+  localStorage.clear();
+  useAppStore.setState({ diffLayout: "split" });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+  });
+
+/** claude_change_items answers with `v` (an Error rejects with its message, as Tauri does). */
+function answer(v: ChangeItem[] | Error | (() => ChangeItem[] | Error)) {
+  invoke.mockImplementation(async (cmd: string) => {
+    if (cmd !== "claude_change_items") throw new Error(`unexpected ${cmd}`);
+    const got = typeof v === "function" ? v() : v;
+    if (got instanceof Error) throw got.message;
+    return got;
+  });
+}
+const lookups = () => invoke.mock.calls.filter((c) => c[0] === "claude_change_items").map((c) => c[1]);
+
+type Listener = (e: { isVisible: boolean }) => void;
+function fakeApi() {
+  const visibility = new Set<Listener>();
+  return {
+    onDidVisibilityChange: (cb: Listener) => {
+      visibility.add(cb);
+      return { dispose: () => visibility.delete(cb) };
+    },
+    show: () => visibility.forEach((cb) => cb({ isVisible: true })),
+  };
+}
+
+async function mount(scope: ReviewScope, api: object = {}) {
+  const params: ReviewParams = { kind: REVIEW_KIND, cwd: "/w", scope };
+  const props = { params, api } as unknown as IDockviewPanelProps<ReviewParams>;
+  await act(async () => root.render(<ReviewPanel {...props} />));
+  await flush();
+}
+
+const head = () => host.querySelector(".diff-review-title")?.textContent ?? "";
+const note = () => host.querySelector(".diff-review-note")?.textContent ?? "";
+const rows = () => [...host.querySelectorAll<HTMLElement>(".diff-review-file")];
+const sides = () => [...host.querySelectorAll(".diff-view-body .cm-content")].map((e) => e.textContent);
+const button = (label: string) =>
+  [...host.querySelectorAll("button")].find(
+    (b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label,
+  )!;
+
+describe("an edit item", () => {
+  it("asks the record for that tool call and shows its two strings side by side", async () => {
+    answer([TURN_ITEMS[0]]);
+    await mount(ITEM);
+    expect(lookups()).toEqual([{ project: "/w", uuid: SID, agentId: null, toolCallId: "t-edit", turn: null }]);
+    expect(head()).toBe("Edit /w/src/a.ts");
+    expect(rows()).toHaveLength(1);
+    expect(sides()).toEqual(["let a = 1;", "let a = 2;"]);
+    // What T05 reads: the change being shown, by its id.
+    expect(host.querySelector(".diff-review-view")?.getAttribute("data-change-id")).toBe(`${SID}:t-edit`);
+  });
+
+  it("says it is a fragment comparison, not the file", async () => {
+    answer([TURN_ITEMS[0]]);
+    await mount(ITEM);
+    expect(note()).toContain(FRAGMENT_NOTE);
+    expect(note()).toContain("줄 번호는 파일의 줄이 아닙니다");
+    expect(note()).not.toContain(WRITE_NOTE);
+  });
+
+  it("a Write compares against an absent side and says it is the call's whole content", async () => {
+    answer([TURN_ITEMS[1]]);
+    await mount({ kind: "item", session: SID, toolCallId: "t-write" });
+    expect(head()).toBe("Write /w/new.md");
+    expect(note()).toContain(WRITE_NOTE);
+    expect(sides()).toEqual(["", "# newbody"]);
+  });
+
+  it("a subagent's item is read from that agent's transcript", async () => {
+    answer([TURN_ITEMS[0]]);
+    await mount({ ...ITEM, agent: "a0b1c2" } as ReviewScope);
+    expect(lookups()[0]).toMatchObject({ agentId: "a0b1c2", toolCallId: "t-edit" });
+  });
+
+  it("an item with no fragment says so", async () => {
+    answer([{ ...TURN_ITEMS[0], diffs: [] }]);
+    await mount(ITEM);
+    expect(host.querySelector(".diff-review-msg")?.textContent).toBe(
+      "수정 조각 없음 — 이 항목은 파일을 고친 기록이 없습니다",
+    );
+  });
+});
+
+describe("a turn", () => {
+  it("lists its edits in time order — the same file twice is two rows — with order · file · ±", async () => {
+    answer(TURN_ITEMS);
+    await mount(TURN);
+    expect(lookups()).toEqual([{ project: "/w", uuid: SID, agentId: null, toolCallId: null, turn: 3 }]);
+    expect(head()).toBe("턴 3 · 수정 3건");
+    expect(host.querySelector(".diff-review-count")?.textContent).toBe("3개 조각");
+    const r = rows();
+    expect(r.map((e) => e.querySelector(".diff-review-order")?.textContent)).toEqual(["1", "2", "3"]);
+    expect(r.map((e) => e.querySelector(".diff-review-file-name")?.textContent)).toEqual(["a.ts", "new.md", "a.ts"]);
+    expect(r.map((e) => e.querySelector(".diff-review-stat")?.textContent)).toEqual(["+1−1", "+2−0", "+2−1"]);
+  });
+
+  it("moving to the next edit shows that edit's strings and its change id", async () => {
+    answer(TURN_ITEMS);
+    await mount(TURN);
+    await act(async () => button("다음 수정").click());
+    await act(async () => button("다음 수정").click());
+    await flush();
+    expect(sides()).toEqual(["let a = 2;", "let a = 3;let b = 4;"]);
+    expect(host.querySelector(".diff-review-view")?.getAttribute("data-change-id")).toBe(`${SID}:t-edit2`);
+    expect(button("다음 수정").disabled).toBe(true);
+    // The rows carry their texts — moving reads nothing more.
+    expect(lookups()).toHaveLength(1);
+  });
+
+  it("says what it leaves out (subagents' edits)", async () => {
+    answer(TURN_ITEMS);
+    await mount(TURN);
+    expect(note()).toContain(TURN_SUBAGENT_NOTE);
+  });
+
+  it("a turn without edits says so", async () => {
+    answer([]);
+    await mount(TURN);
+    expect(host.querySelector(".diff-review-msg")?.textContent).toBe(
+      "변경 없음 — 이 턴에는 파일을 고친 항목이 없습니다",
+    );
+  });
+});
+
+describe("nothing is lost silently", () => {
+  it("a record that cannot be read is said, with retry — never an empty list", async () => {
+    let gone = true;
+    answer(() => (gone ? new Error("Session transcript not found") : [TURN_ITEMS[0]]));
+    await mount(ITEM);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("세션 기록을 찾을 수 없습니다");
+    expect(rows()).toHaveLength(0);
+    await flush();
+    expect(lookups()).toHaveLength(1); // a failure does not refire by itself
+    gone = false;
+    await act(async () => button("다시 시도").click());
+    await flush();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("an item no longer in the record is said", async () => {
+    answer(new Error("Timeline item not found in the transcript"));
+    await mount(ITEM);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("이 수정 항목을 세션 기록에서 찾지 못했습니다");
+  });
+});
+
+describe("re-reading, restore and moving windows", () => {
+  it("a fixed item is not re-read by being shown again", async () => {
+    answer([TURN_ITEMS[0]]);
+    const api = fakeApi();
+    await mount(ITEM, api);
+    await act(async () => api.show());
+    await flush();
+    expect(lookups()).toHaveLength(1);
+  });
+
+  it("a restored or transferred tab reopens from its params alone (address → record)", async () => {
+    // Restore / transfer re-create the panel from the saved params; nothing
+    // window-local (no numeric session id) is needed to read the record again.
+    answer([TURN_ITEMS[0]]);
+    const params = JSON.parse(JSON.stringify({ kind: REVIEW_KIND, cwd: "/w", scope: ITEM }));
+    await mount(params.scope);
+    expect(lookups()).toEqual([{ project: "/w", uuid: SID, agentId: null, toolCallId: "t-edit", turn: null }]);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("is a lasting tab, not a one-shot one (layout restore keeps it, a window move carries it)", () => {
+    expect(isEphemeralParams({ kind: REVIEW_KIND, cwd: "/w", scope: ITEM })).toBe(false);
+    expect(isEphemeralParams({ kind: REVIEW_KIND, cwd: "/w", scope: TURN })).toBe(false);
+  });
+});

@@ -1,23 +1,48 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { IDockviewPanelProps } from "dockview-react";
 import { DiffView } from "./DiffView";
 import { compareFile, compareFiles, useComparePair, type CompareFile, type CompareList } from "./compare";
 import { shouldAutoFetch, useAutoFetch } from "../../state/autoFetch";
 import { onRerequest } from "../../state/diffPanels";
-import { changeId, relistOn, type RelistEvent, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
+import {
+  changeId,
+  isTimelineScope,
+  relistOn,
+  type GitScope,
+  type RelistEvent,
+  type ReviewParams,
+  type ReviewScope,
+} from "../../state/reviewScope";
+import { changePair, loadChangeItems, timelineChanges, type TimelineChange } from "./timelineChanges";
 
-/** One answer for a scope: its changed files (both sides pinned) + a commit's subject. */
-interface ReviewList {
-  list: CompareList;
-  /** Commit scope only: the first line of the message. */
-  subject: string | null;
-  /** Branch scope only: the checked-out branch ("" when HEAD is detached). */
-  branch: string | null;
+/**
+ * One answer for a scope. A git scope: its changed files (both sides pinned) +
+ * a commit's subject / the branch. A timeline scope: the recorded edit
+ * fragments, texts included (they are small and fixed — no per-row fetch).
+ */
+type ReviewList =
+  | {
+      kind: "git";
+      list: CompareList;
+      /** Commit scope only: the first line of the message. */
+      subject: string | null;
+      /** Branch scope only: the checked-out branch ("" when HEAD is detached). */
+      branch: string | null;
+    }
+  | { kind: "timeline"; changes: TimelineChange[] };
+
+/** The list of `scope`: git's changed files, or the session record's edits. */
+async function loadReview(cwd: string, scope: ReviewScope): Promise<ReviewList> {
+  if (isTimelineScope(scope)) {
+    // `cwd` of a timeline scope is the session's project (its snapshot's key).
+    return { kind: "timeline", changes: timelineChanges(scope.session, await loadChangeItems(cwd, scope)) };
+  }
+  return loadGitReview(cwd, scope);
 }
 
-/** The changed files of `scope` — the three scopes are the backend's `CompareTarget`. */
-async function loadReview(cwd: string, scope: ReviewScope): Promise<ReviewList> {
+/** The changed files of a git scope — the three scopes are the backend's `CompareTarget`. */
+async function loadGitReview(cwd: string, scope: GitScope): Promise<ReviewList> {
   const list = await compareFiles(cwd, scope);
   // The subject only labels the header; a failure to read it leaves the short
   // hash alone there (the file list — what is reviewed — is unaffected).
@@ -37,7 +62,7 @@ async function loadReview(cwd: string, scope: ReviewScope): Promise<ReviewList> 
           () => null,
         )
       : null;
-  return { list, subject, branch };
+  return { kind: "git", list, subject, branch };
 }
 
 /** A pinned side's short hash, or null when it is not a commit. */
@@ -57,19 +82,30 @@ const STATUS_TITLE: Record<string, string> = {
 
 /** What the review is of, in one line (the panel header). */
 function heading(scope: ReviewScope, got: ReviewList | null): string {
+  const git = got?.kind === "git" ? got : null;
+  const changes = got?.kind === "timeline" ? got.changes : null;
   switch (scope.kind) {
     case "worktree":
       return "미커밋 변경";
     case "commit":
-      return `커밋 ${scope.hash.slice(0, 8)}${got?.subject ? ` ${got.subject}` : ""}`;
+      return `커밋 ${scope.hash.slice(0, 8)}${git?.subject ? ` ${git.subject}` : ""}`;
     case "branch": {
       // What it compares now, all from the answer — never a guess: the branch
       // (or HEAD's short hash), the base actually used, merge-base..HEAD.
-      const base = got?.list.base_ref?.name;
-      if (!got || !base) return "브랜치 — 기준 브랜치 대비";
-      const head = shortRev(got.list.right);
-      const mb = shortRev(got.list.left);
-      return `브랜치 ${got.branch || head} — ${base} 대비 · ${mb}..${head}`;
+      const base = git?.list.base_ref?.name;
+      if (!git || !base) return "브랜치 — 기준 브랜치 대비";
+      const head = shortRev(git.list.right);
+      const mb = shortRev(git.list.left);
+      return `브랜치 ${git.branch || head} — ${base} 대비 · ${mb}..${head}`;
+    }
+    case "item": {
+      const first = changes?.[0];
+      return first ? `${first.tool} ${first.path}` : "수정 항목";
+    }
+    case "turn": {
+      if (!changes) return `턴 ${scope.turn}`;
+      const calls = changes.length === 0 ? 0 : changes[changes.length - 1].order;
+      return `턴 ${scope.turn} · 수정 ${calls}건`;
     }
   }
 }
@@ -82,15 +118,31 @@ function emptyText(scope: ReviewScope, got: ReviewList): string {
     case "commit":
       return "변경 없음 — 이 커밋이 바꾼 파일이 없습니다";
     case "branch":
-      return `변경 없음 — ${got.list.base_ref?.name ?? "기준 브랜치"} 대비 바뀐 파일이 없습니다`;
+      return `변경 없음 — ${(got.kind === "git" && got.list.base_ref?.name) || "기준 브랜치"} 대비 바뀐 파일이 없습니다`;
+    case "item":
+      return "수정 조각 없음 — 이 항목은 파일을 고친 기록이 없습니다";
+    case "turn":
+      return "변경 없음 — 이 턴에는 파일을 고친 항목이 없습니다";
   }
 }
+
+/** Says a timeline review shows fragments, not files (spec §8 assumption 2). */
+export const FRAGMENT_NOTE =
+  "조각 비교 — 이 수정이 바꾼 부분만 보입니다. 줄 번호는 파일의 줄이 아닙니다 · 파일 전체 맥락은 미커밋 리뷰에서";
+/** Says what a Write row's right side is. */
+export const WRITE_NOTE =
+  "Write — 이 호출이 쓴 파일 전체 내용입니다. 이전 내용은 기록에 없어 빈 쪽(새 파일)과 견줍니다";
+/** Says what a turn's list leaves out. */
+export const TURN_SUBAGENT_NOTE =
+  "서브에이전트의 수정은 이 목록에 없습니다 — 서브에이전트 항목의 diff로 열어 봅니다";
 
 /**
  * Review tab (dock panel kind `review`): every changed file of one scope —
  * uncommitted work, one commit, or the current branch against its base — in a
- * list on the left, the selected file's line diff on the right. Params are the
- * scope's address only, so a restored or transferred tab reopens from them.
+ * list on the left, the selected file's line diff on the right. A timeline
+ * scope (one edit item, or one turn's edits) lists edit fragments instead, read
+ * from the session's record. Params are the scope's address only, so a
+ * restored or transferred tab reopens from them.
  */
 export function ReviewPanel(props: IDockviewPanelProps<ReviewParams>) {
   const { cwd, scope } = props.params;
@@ -160,24 +212,33 @@ export function ReviewView({
 
   const got = lists.get(key);
   const value = got.value;
-  const files = value?.list.files ?? [];
+  const files = value?.kind === "git" ? value.list.files : null;
+  const changes = value?.kind === "timeline" ? value.changes : null;
+  // Rows by key: a file's path (git), a fragment's `<call>#<i>` (timeline).
+  const keys = useMemo(
+    () => files?.map((f) => f.path) ?? changes?.map((c) => c.key) ?? [],
+    [files, changes],
+  );
   const [selected, setSelected] = useState<string | null>(null);
-  // The selection is a path; a list refresh keeps it while the file is still
-  // there, else falls back to the first file.
-  const found = files.findIndex((f) => f.path === selected);
+  // The selection is a row key; a list refresh keeps it while the row is still
+  // there, else falls back to the first row.
+  const found = keys.indexOf(selected ?? "");
   const idx = found === -1 ? 0 : found;
-  const current = files[idx] ?? null;
+  const currentKey = keys[idx] ?? null;
+  /** The change the timeline review is showing — its `changeId` names it (T05). */
+  const currentChange = changes?.[idx] ?? null;
+  const noun = changes ? "수정" : "파일";
 
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     // jsdom has no scrollIntoView — the guard keeps tests honest, not the app.
     listRef.current?.querySelector<HTMLElement>(".diff-review-file.sel")?.scrollIntoView?.({ block: "nearest" });
-  }, [current?.path]);
+  }, [currentKey]);
 
   const move = (delta: number) => {
-    if (files.length === 0) return;
-    const next = Math.min(Math.max(idx + delta, 0), files.length - 1);
-    setSelected(files[next].path);
+    if (keys.length === 0) return;
+    const next = Math.min(Math.max(idx + delta, 0), keys.length - 1);
+    setSelected(keys[next]);
   };
   const onListKey = (e: KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -197,9 +258,13 @@ export function ReviewView({
     ) : (
       <div className="diff-review-msg">불러오는 중…</div>
     );
-  } else if (files.length === 0) {
+  } else if (keys.length === 0) {
     body = <div className="diff-review-msg">{emptyText(scope, value)}</div>;
   } else {
+    const pick = (k: string) => {
+      setSelected(k);
+      listRef.current?.focus();
+    };
     body = (
       <div className="diff-review-row">
         {/* 단순화: every row is rendered (no virtualization) — like the commit
@@ -208,25 +273,23 @@ export function ReviewView({
         <div
           className="diff-review-files"
           role="listbox"
-          aria-label="바뀐 파일"
+          aria-label={changes ? "수정 목록" : "바뀐 파일"}
           tabIndex={0}
           ref={listRef}
           onKeyDown={onListKey}
         >
-          {files.map((f) => (
-            <FileRow
-              key={f.path}
-              file={f}
-              selected={f === current}
-              onSelect={() => {
-                setSelected(f.path);
-                listRef.current?.focus();
-              }}
-            />
+          {files?.map((f) => (
+            <FileRow key={f.path} file={f} selected={f.path === currentKey} onSelect={() => pick(f.path)} />
+          ))}
+          {changes?.map((c) => (
+            <ChangeRow key={c.key} change={c} selected={c.key === currentKey} onSelect={() => pick(c.key)} />
           ))}
         </div>
-        <div className="diff-review-view">
-          {current && <ReviewFileDiff cwd={cwd} list={value.list} file={current} />}
+        <div className="diff-review-view" data-change-id={currentChange?.changeId}>
+          {value.kind === "git" && files?.[idx] && (
+            <ReviewFileDiff cwd={cwd} list={value.list} file={files[idx]} />
+          )}
+          {currentChange && <ChangeDiff change={currentChange} onRefresh={fetchList} />}
         </div>
       </div>
     );
@@ -235,30 +298,37 @@ export function ReviewView({
   return (
     <div className="diff-review">
       <div className="diff-review-head">
-        <span className="diff-review-title" title={scope.kind === "commit" ? scope.hash : cwd}>
+        <span
+          className="diff-review-title"
+          title={scope.kind === "commit" ? scope.hash : isTimelineScope(scope) ? key : cwd}
+        >
           {heading(scope, value)}
         </span>
-        {value && <span className="diff-review-count">{files.length}개 파일</span>}
+        {value && (
+          <span className="diff-review-count">
+            {keys.length}개 {changes ? "조각" : "파일"}
+          </span>
+        )}
         <span className="diff-review-spacer" />
-        {files.length > 0 && (
+        {keys.length > 0 && (
           <>
             <button
               className="git-btn"
-              title="이전 파일"
-              aria-label="이전 파일"
+              title={`이전 ${noun}`}
+              aria-label={`이전 ${noun}`}
               disabled={idx <= 0}
               onClick={() => move(-1)}
             >
               ◂
             </button>
             <span className="diff-review-pos">
-              {idx + 1}/{files.length}
+              {idx + 1}/{keys.length}
             </span>
             <button
               className="git-btn"
-              title="다음 파일"
-              aria-label="다음 파일"
-              disabled={idx >= files.length - 1}
+              title={`다음 ${noun}`}
+              aria-label={`다음 ${noun}`}
+              disabled={idx >= keys.length - 1}
               onClick={() => move(1)}
             >
               ▸
@@ -275,6 +345,15 @@ export function ReviewView({
           ↻
         </button>
       </div>
+      {/* A timeline review compares the fragments an edit call wrote — say so
+          (and what a Write's side is, and what a turn leaves out). */}
+      {isTimelineScope(scope) && (
+        <div className="diff-review-note">
+          <span>{FRAGMENT_NOTE}</span>
+          {currentChange?.tool === "Write" && <span>{WRITE_NOTE}</span>}
+          {scope.kind === "turn" && <span>{TURN_SUBAGENT_NOTE}</span>}
+        </div>
+      )}
       {/* A refresh that failed keeps the list it had and says why. */}
       {value && got.error && (
         <div className="diff-review-msg diff-review-err" role="alert">
@@ -308,6 +387,61 @@ function FileRow({ file, selected, onSelect }: { file: CompareFile; selected: bo
       {dir && <span className="diff-review-file-dir">{dir}</span>}
       {file.old_path && <span className="diff-review-file-old">← {file.old_path}</span>}
     </div>
+  );
+}
+
+/** One edit fragment of a timeline review: its call's order, the file, its ± lines. */
+function ChangeRow({
+  change,
+  selected,
+  onSelect,
+}: {
+  change: TimelineChange;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const slash = change.path.lastIndexOf("/");
+  const name = change.path.slice(slash + 1);
+  const dir = slash === -1 ? "" : change.path.slice(0, slash);
+  return (
+    <div
+      className={`diff-review-file${selected ? " sel" : ""}`}
+      role="option"
+      aria-selected={selected}
+      title={`${change.tool} ${change.path}\n${change.changeId}`}
+      onClick={onSelect}
+    >
+      <span className="diff-review-order">
+        {change.order}
+        {change.fragments > 1 ? `.${change.fragment}` : ""}
+      </span>
+      <span className="diff-review-file-name">{name}</span>
+      {change.stat && (
+        <span className="diff-review-stat">
+          <span className="diff-review-add">+{change.stat.added}</span>
+          <span className="diff-review-del">−{change.stat.removed}</span>
+        </span>
+      )}
+      {dir && <span className="diff-review-file-dir">{dir}</span>}
+    </div>
+  );
+}
+
+/** The shown edit fragment: the call's own two strings — nothing more to fetch. */
+function ChangeDiff({ change, onRefresh }: { change: TimelineChange; onRefresh: () => void }) {
+  const pair = useMemo(() => changePair(change), [change]);
+  return (
+    <DiffView
+      path={change.path}
+      pair={pair}
+      error={null}
+      onRefresh={onRefresh}
+      title={
+        <>
+          {change.tool} {change.path}
+        </>
+      }
+    />
   );
 }
 
