@@ -124,8 +124,6 @@ export function startFill(uuid: string, text: string): FillStart {
     };
   const req = { id: crypto.randomUUID(), uuid, text, mode: "fill" as const };
   st.requestClaudeInject(req);
-  if (useAppStore.getState().claudeInjectRequest?.id !== req.id)
-    return { ok: false, reason: "다른 입력 채우기가 먼저 자리를 차지했습니다 — 잠시 뒤 다시 눌러 주세요." };
   return { ok: true, id: req.id };
 }
 
@@ -133,7 +131,10 @@ export function startFill(uuid: string, text: string): FillStart {
 export type AskNote =
   | { kind: "pending"; id: string; label: string }
   | { kind: "filled"; label: string }
-  | { kind: "failed"; text: string }
+  /** `id`: set when the failure is "our request was replaced in the slot" — the
+   * consumer may already have been writing it, so that request's late ack still
+   * decides the note. */
+  | { kind: "failed"; text: string; id?: string }
   | { kind: "info"; text: string }
   | { kind: "choose"; sessions: AskSession[] }
   | { kind: "closed"; uuid: string }
@@ -159,19 +160,31 @@ export const useAskNotes = create<{
     }),
 }));
 
+/** Said when our waiting request was replaced in the slot (it may never be written). */
+export const DISPLACED_TEXT = "다른 입력 요청이 자리를 차지해 채우지 못했습니다 — 다시 눌러 주세요.";
+
 /**
  * Wait for fill request `id`'s delivery result (the consumer's ack — whether the
- * bytes reached the session; a slot emptied by someone else is not a result) and
- * record it as tab `key`'s note. No timer: an undelivered request stays pending
- * (the session tab is not mounted, or this window is not its driver) and the
- * note says so until it lands or the user cancels.
+ * bytes reached the session) and record it as tab `key`'s note. No timer: an
+ * undelivered request stays pending (the session tab is not mounted, or this
+ * window is not its driver) and the note says so until it lands or the user
+ * cancels.
+ *
+ * The slot holds one request and other producers overwrite it without asking
+ * (dev mode ✓확인). So the slot showing ANOTHER request while ours has no ack
+ * ends the wait as a failure — ours may never be written. An emptied slot does
+ * not: the consumer clears its own request first and reports the ack right after
+ * (ClaudeTermPanel's inject effect), so empty-without-ack is the normal moment
+ * between the two. A consumer that was already writing ours when it was replaced
+ * still reports ours — that late ack replaces the failure.
  */
 export function watchFill(key: string, id: string, label: string): void {
+  const ours = (note: AskNote | undefined): boolean =>
+    (note?.kind === "pending" || note?.kind === "failed") && note.id === id;
   const settle = (ack: { ok: boolean; reason?: string }) => {
     useAppStore.getState().clearClaudeInjectAck(id);
-    const note = useAskNotes.getState().notes[key];
-    // A newer ask (or a cancel) replaced this one — its result is not news.
-    if (note?.kind !== "pending" || note.id !== id) return;
+    // A newer ask (or a cancel / dismiss) replaced this one — its result is not news.
+    if (!ours(useAskNotes.getState().notes[key])) return;
     useAskNotes
       .getState()
       .set(
@@ -181,15 +194,22 @@ export function watchFill(key: string, id: string, label: string): void {
           : { kind: "failed", text: `채우지 못했습니다 — ${ack.reason ?? "알 수 없는 이유"}` },
       );
   };
-  const found = useAppStore.getState().claudeInjectAcks.find((a) => a.id === id);
-  if (found) return settle(found);
-  const off = useAppStore.subscribe((s) => {
-    const note = useAskNotes.getState().notes[key];
-    if (note?.kind !== "pending" || note.id !== id) return off(); // replaced / cancelled
+  const check = (s: ReturnType<typeof useAppStore.getState>): boolean => {
     const ack = s.claudeInjectAcks.find((a) => a.id === id);
-    if (!ack) return;
-    off();
-    settle(ack);
+    if (ack) {
+      settle(ack);
+      return true;
+    }
+    const note = useAskNotes.getState().notes[key];
+    const slot = s.claudeInjectRequest;
+    if (note?.kind === "pending" && slot && slot.id !== id)
+      useAskNotes.getState().set(key, { kind: "failed", text: DISPLACED_TEXT, id });
+    return false;
+  };
+  if (check(useAppStore.getState())) return;
+  const off = useAppStore.subscribe((s) => {
+    if (!ours(useAskNotes.getState().notes[key])) return off(); // replaced / cancelled / dismissed
+    if (check(s)) off();
   });
 }
 

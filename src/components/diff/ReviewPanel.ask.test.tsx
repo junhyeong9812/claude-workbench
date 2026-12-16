@@ -365,6 +365,19 @@ describe("it refuses, and says why, rather than drop or misplace a fill", () => 
     expect(host.querySelector("[role=alert]")?.textContent).toContain("세션이 입력을 기다리는 상태입니다");
   });
 
+  it("a waiting fill replaced in the slot by another producer's request: says it could not fill, and the button is on again", async () => {
+    dock([claude("claude-m-1", SID)]);
+    worktree();
+    await mount({ kind: "worktree" });
+    await click(ASK);
+    expect(button(ASK)?.disabled).toBe(true);
+    // Dev mode ✓확인 writes the slot without checking it (DevView).
+    await act(async () => useAppStore.getState().requestClaudeInject({ id: "dev", uuid: OTHER, text: "review" }));
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("다른 입력 요청이 자리를 차지해 채우지 못했습니다");
+    expect(notes()).not.toContain("채우는 중");
+    expect(button(ASK)?.disabled).toBe(false);
+  });
+
   it("cancel takes a still-waiting request back", async () => {
     dock([claude("claude-m-1", SID)]);
     worktree();

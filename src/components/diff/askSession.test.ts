@@ -264,6 +264,55 @@ describe("watchFill: only this request's ack is its result", () => {
     expect(note()).toBeUndefined();
   });
 
+  it("our request replaced in the slot by someone else's, with no ack of ours, ends as a said failure (not pending)", () => {
+    const got = startFill(A, "참조");
+    if (!got.ok) throw new Error("refused");
+    pending(got.id);
+    watchFill("k", got.id, "작업");
+    // DevView ✓확인 overwrites the slot (it does not check it is free).
+    useAppStore.getState().requestClaudeInject({ id: "dev", uuid: B, text: "review this" });
+    expect(note()).toMatchObject({ kind: "failed", text: expect.stringContaining("다른 입력 요청이 자리를 차지해 채우지 못했습니다") });
+  });
+
+  it("the slot emptied by the consumer before its ack (the normal order) is not a failure", () => {
+    const got = startFill(A, "참조");
+    if (!got.ok) throw new Error("refused");
+    pending(got.id);
+    watchFill("k", got.id, "작업");
+    // ClaudeTermPanel: clears its own request, then reports the ack.
+    useAppStore.getState().requestClaudeInject(null);
+    expect(note()).toEqual({ kind: "pending", id: got.id, label: "작업" });
+    ack({ id: got.id, ok: true });
+    expect(note()).toEqual({ kind: "filled", label: "작업" });
+  });
+
+  it("replaced while the consumer was already writing ours: the late ack is the result (ok → filled, failure → its reason)", () => {
+    for (const late of [{ ok: true }, { ok: false, reason: "쓰기 실패" }]) {
+      useAppStore.setState({ claudeInjectRequest: null, claudeInjectAcks: [] });
+      const got = startFill(A, "참조");
+      if (!got.ok) throw new Error("refused");
+      pending(got.id);
+      watchFill("k", got.id, "작업");
+      useAppStore.getState().requestClaudeInject({ id: "dev", uuid: B, text: "review this" });
+      expect(note()).toMatchObject({ kind: "failed" });
+      ack({ id: got.id, ...late });
+      expect(note()).toEqual(
+        late.ok ? { kind: "filled", label: "작업" } : { kind: "failed", text: "채우지 못했습니다 — 쓰기 실패" },
+      );
+    }
+  });
+
+  it("a late ack after the replaced-failure was dismissed brings no note back", () => {
+    const got = startFill(A, "참조");
+    if (!got.ok) throw new Error("refused");
+    pending(got.id);
+    watchFill("k", got.id, "작업");
+    useAppStore.getState().requestClaudeInject({ id: "dev", uuid: B, text: "review this" });
+    useAskNotes.getState().set("k", null);
+    ack({ id: got.id, ok: true });
+    expect(note()).toBeUndefined();
+  });
+
   it("notes are per tab: one tab's result does not land on another", () => {
     useAskNotes.getState().set("k1", { kind: "pending", id: "r1", label: "s" });
     useAskNotes.getState().set("k2", { kind: "pending", id: "r2", label: "s" });
