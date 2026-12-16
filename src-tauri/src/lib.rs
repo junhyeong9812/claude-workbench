@@ -194,6 +194,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
             commands::claude::store::claude_external_sessions,
             commands::claude::store::claude_item_detail,
             commands::claude::store::claude_subagent_items,
+            commands::claude::store::claude_change_items,
             commands::claude::store::claude_session_snapshot,
             commands::memo::memo_read,
             commands::memo::memo_write,

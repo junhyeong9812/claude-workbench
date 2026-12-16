@@ -252,3 +252,234 @@ pub fn claude_delete(app: AppHandle, project: String, uuid: String) -> Result<()
     Ok(())
 }
 
+
+/// 리뷰 탭(T04)이 보는 타임라인 수정 하나 — 아이템 가운데 diff 에 필요한 것만.
+///
+/// `TimelineItem` 을 통째로 돌려주지 않는 이유: 탭이 쓰는 것은 조각(`diffs`)과
+/// 순서·제목뿐이고, 출력(`content_text`)·입력(`raw_input`)까지 실으면 IPC 가
+/// 그만큼 커진다(이 앱의 메모리 사고 유형 — 본문을 필요 이상으로 싣는 것).
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ChangeItem {
+    pub tool_call_id: String,
+    pub turn: u64,
+    pub seq: u64,
+    pub title: String,
+    pub diffs: Vec<core_lib::FileDiff>,
+}
+
+/// 리뷰 탭이 가리키는 변경의 주소 — 항목 하나, 또는 한 턴.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ChangeAddr<'a> {
+    Item(&'a str),
+    Turn(u64),
+}
+
+/// 한 기록(본 세션 또는 서브에이전트)의 아이템과 그 기록에 있는 턴 번호들.
+struct Recorded {
+    items: Vec<TimelineItem>,
+    turns: Vec<u64>,
+}
+
+/// 전사 하나를 처음부터 읽는다(읽기 전용 — 폴 루프와 같은 매퍼).
+fn read_transcript(project: &str, sid: &str, path: &std::path::Path) -> std::io::Result<Recorded> {
+    let mut t = core_lib::jsonl::SessionTail::new(project.to_string(), sid.to_string(), path);
+    t.poll()?;
+    Ok(Recorded {
+        items: t.timeline().items().to_vec(),
+        turns: t.turns().keys().copied().collect(),
+    })
+}
+
+/// 주소가 가리키는 수정들을 고른다 (순수).
+///
+/// - 항목: 그 tool_call 하나(조각이 없어도 돌려준다 — "수정 조각이 없다"를 화면이
+///   말하게). 기록에 없으면 오류.
+/// - 턴: 그 턴의 조각 있는 아이템을 seq 순으로. 턴이 기록에 아예 없으면 오류 —
+///   "수정 없음"(빈 목록)과 "찾지 못함"을 화면이 구분해 말해야 한다(무음 유실 금지).
+fn select_changes(rec: &Recorded, addr: ChangeAddr<'_>) -> Result<Vec<ChangeItem>, &'static str> {
+    let to_change = |it: &TimelineItem| ChangeItem {
+        tool_call_id: it.tool_call_id.clone(),
+        turn: it.turn,
+        seq: it.seq,
+        title: it.title.clone(),
+        diffs: it.diffs.clone(),
+    };
+    match addr {
+        ChangeAddr::Item(id) => rec
+            .items
+            .iter()
+            .find(|i| i.tool_call_id == id)
+            .map(|it| vec![to_change(it)])
+            .ok_or("Timeline item not found in the transcript"),
+        ChangeAddr::Turn(n) => {
+            let known = rec.turns.contains(&n) || rec.items.iter().any(|i| i.turn == n);
+            if !known {
+                return Err("Turn not found in the transcript");
+            }
+            let mut out: Vec<ChangeItem> = rec
+                .items
+                .iter()
+                .filter(|i| i.turn == n && !i.diffs.is_empty())
+                .map(to_change)
+                .collect();
+            out.sort_by_key(|c| c.seq);
+            Ok(out)
+        }
+    }
+}
+
+/// T04: 타임라인 수정 항목 하나 또는 한 턴의 수정들 — 리뷰 탭이 **주소로** 조회한다.
+///
+/// 패널 params 에는 주소(세션 uuid · tool_call id 또는 턴 · 서브에이전트 id)만
+/// 있고 본문은 여기서 그때그때 읽는다 — 그래서 재시작 복원·다른 창으로 옮긴 탭도
+/// 같은 내용을 다시 연다(웹뷰 로컬 매핑에 기대지 않는다). 읽기 전용·가산: 폴 루프와
+/// payload(`TimelineItem`)는 건드리지 않는다.
+///
+/// 출처: 서브에이전트(`agent_id`)는 그 전사. 본 세션은 **전사 우선**(스냅샷은 최대
+/// 2초 늦게 저장되므로 진행 중인 턴이 빠질 수 있다), 전사가 없으면(CLI 가 지웠으면)
+/// 저장 스냅샷(전문). 둘 다 없으면 오류.
+///
+/// `tool_call_id` 와 `turn` 은 정확히 하나만 준다. 서브에이전트의 턴 묶음은 받지
+/// 않는다(서브에이전트 전사의 턴은 부모 턴과 번호가 다르다).
+#[tauri::command]
+pub async fn claude_change_items(
+    app: AppHandle,
+    project: String,
+    uuid: String,
+    agent_id: Option<String>,
+    tool_call_id: Option<String>,
+    turn: Option<u64>,
+) -> Result<Vec<ChangeItem>, AppError> {
+    // uuid·agent_id 는 경로 조각이 된다 — claude_item_detail 과 같은 방어선.
+    if !core_lib::snapshot::is_safe_uuid(&uuid)
+        || agent_id.as_deref().is_some_and(|a| !core_lib::snapshot::is_safe_uuid(a))
+    {
+        return Err(AppError::new("Invalid session id"));
+    }
+    if tool_call_id.is_some() == turn.is_some() || (agent_id.is_some() && turn.is_some()) {
+        return Err(AppError::new("Invalid change address"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = core_lib::jsonl::claude_projects_root();
+        let jsonl = match &root {
+            Some(r) => core_lib::jsonl::find_session_jsonl(r, &uuid)
+                .map_err(|e| AppError::new(io_message("Locate transcript", &e)))?,
+            None => None,
+        };
+        let rec = if let Some(aid) = &agent_id {
+            let jsonl = jsonl.ok_or_else(|| AppError::new("Session transcript not found"))?;
+            let path = jsonl
+                .with_extension("")
+                .join("subagents")
+                .join(format!("agent-{aid}.jsonl"));
+            if !path.is_file() {
+                return Err(AppError::new("Subagent transcript not found"));
+            }
+            read_transcript(&project, aid, &path)
+                .map_err(|e| AppError::new(io_message("Read subagent transcript", &e)))?
+        } else if let Some(path) = jsonl {
+            read_transcript(&project, &uuid, &path)
+                .map_err(|e| AppError::new(io_message("Read transcript", &e)))?
+        } else {
+            let base = app
+                .path()
+                .app_data_dir()
+                .map_err(|_| AppError::new("Cannot resolve app data directory"))?;
+            let snap = core_lib::snapshot::load(&base, &project, &uuid)
+                .ok_or_else(|| AppError::new("Session transcript not found"))?;
+            Recorded { turns: snap.turns.iter().map(|(k, _)| *k).collect(), items: snap.items }
+        };
+        let addr = match (&tool_call_id, turn) {
+            (Some(id), _) => ChangeAddr::Item(id),
+            (None, Some(n)) => ChangeAddr::Turn(n),
+            (None, None) => unreachable!("checked above"),
+        };
+        select_changes(&rec, addr).map_err(AppError::new)
+    })
+    .await
+    .map_err(|_| AppError::new("Change lookup task failed"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// 실 세션 기록과 같은 꼴의 전사 — Edit(조각) · Write(전체 내용, 이전 없음) ·
+    /// MultiEdit(조각 여럿) · 같은 파일을 두 번 고친 Edit · 수정 아닌 Read, 두 턴.
+    /// (2026-12-15 실측: 이 저장소의 최근 전사 6개 + 서브에이전트 전사 30개에서 Edit
+    /// 1,010 · Write 136 — Edit 입력은 old_string/new_string 조각, Write 는 content
+    /// 전체, 줄 번호는 입력에 없다.)
+    fn fixture() -> String {
+        let sid = "11111111-2222-3333-4444-555555555555";
+        let user = |text: &str| {
+            serde_json::json!({"type":"user","sessionId":sid,"message":{"role":"user","content":text}})
+        };
+        let tool = |id: &str, name: &str, input: serde_json::Value| {
+            serde_json::json!({"type":"assistant","sessionId":sid,"message":{"role":"assistant","content":[
+                {"type":"tool_use","id":id,"name":name,"input":input}
+            ]}})
+        };
+        [
+            user("first"),
+            tool("t-edit", "Edit", serde_json::json!({"file_path":"/w/a.ts","old_string":"let a = 1;\n","new_string":"let a = 2;\n"})),
+            tool("t-read", "Read", serde_json::json!({"file_path":"/w/a.ts"})),
+            tool("t-write", "Write", serde_json::json!({"file_path":"/w/new.md","content":"# new\nbody\n"})),
+            tool("t-edit2", "Edit", serde_json::json!({"file_path":"/w/a.ts","old_string":"let a = 2;\n","new_string":"let a = 3;\n"})),
+            user("second"),
+            tool("t-multi", "MultiEdit", serde_json::json!({"file_path":"/w/b.ts","edits":[
+                {"old_string":"x","new_string":"y"},{"old_string":"p","new_string":"q"}
+            ]})),
+            user("third — no tools"),
+        ]
+        .iter()
+        .map(|v| v.to_string() + "\n")
+        .collect()
+    }
+
+    fn recorded() -> Recorded {
+        let path = std::env::temp_dir().join(format!("cw-change-items-{}.jsonl", std::process::id()));
+        std::fs::File::create(&path).unwrap().write_all(fixture().as_bytes()).unwrap();
+        let rec = read_transcript("/w", "11111111-2222-3333-4444-555555555555", &path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        rec
+    }
+
+    #[test]
+    fn an_item_address_gives_that_items_fragments_as_recorded() {
+        let rec = recorded();
+        let got = select_changes(&rec, ChangeAddr::Item("t-edit")).unwrap();
+        assert_eq!(got.len(), 1);
+        let d = &got[0].diffs;
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].old_text.as_deref(), Some("let a = 1;\n"));
+        assert_eq!(d[0].new_text, "let a = 2;\n");
+        // Write: no prior text — the call's whole content.
+        let w = select_changes(&rec, ChangeAddr::Item("t-write")).unwrap();
+        assert_eq!(w[0].diffs[0].old_text, None);
+        assert_eq!(w[0].diffs[0].new_text, "# new\nbody\n");
+        // MultiEdit: one fragment per edit, same path.
+        let m = select_changes(&rec, ChangeAddr::Item("t-multi")).unwrap();
+        assert_eq!(m[0].diffs.len(), 2);
+    }
+
+    #[test]
+    fn an_item_that_is_not_in_the_record_is_an_error_not_an_empty_list() {
+        assert!(select_changes(&recorded(), ChangeAddr::Item("gone")).is_err());
+    }
+
+    #[test]
+    fn a_turn_gives_its_edits_in_order_keeping_repeat_edits_of_a_file_and_dropping_reads() {
+        let got = select_changes(&recorded(), ChangeAddr::Turn(1)).unwrap();
+        let ids: Vec<&str> = got.iter().map(|c| c.tool_call_id.as_str()).collect();
+        assert_eq!(ids, ["t-edit", "t-write", "t-edit2"]);
+        assert!(got.windows(2).all(|w| w[0].seq < w[1].seq));
+    }
+
+    #[test]
+    fn a_turn_without_edits_is_empty_but_an_unknown_turn_is_an_error() {
+        let rec = recorded();
+        assert_eq!(select_changes(&rec, ChangeAddr::Turn(3)).unwrap(), vec![]);
+        assert!(select_changes(&rec, ChangeAddr::Turn(9)).is_err());
+    }
+}
