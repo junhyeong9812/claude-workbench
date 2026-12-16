@@ -14,7 +14,7 @@ import type { IDockviewPanelProps } from "dockview-react";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import { ReviewPanel, FRAGMENT_NOTE, TURN_SUBAGENT_NOTE, WRITE_NOTE } from "./ReviewPanel";
+import { ReviewPanel, FRAGMENT_NOTE, WRITE_NOTE } from "./ReviewPanel";
 import { REVIEW_KIND, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
 import { isEphemeralParams } from "../../state/ephemeralPanels";
 import { useAppStore } from "../../state/store";
@@ -71,12 +71,12 @@ const flush = () =>
   });
 
 /** claude_change_items answers with `v` (an Error rejects with its message, as Tauri does). */
-function answer(v: ChangeItem[] | Error | (() => ChangeItem[] | Error)) {
+function answer(v: ChangeItem[] | Error | (() => ChangeItem[] | Error), unattributed = 0) {
   invoke.mockImplementation(async (cmd: string) => {
     if (cmd !== "claude_change_items") throw new Error(`unexpected ${cmd}`);
     const got = typeof v === "function" ? v() : v;
     if (got instanceof Error) throw got.message;
-    return got;
+    return { items: got, unattributed_agents: unattributed };
   });
 }
 const lookups = () => invoke.mock.calls.filter((c) => c[0] === "claude_change_items").map((c) => c[1]);
@@ -178,17 +178,33 @@ describe("a turn", () => {
     expect(lookups()).toHaveLength(1);
   });
 
-  it("says what it leaves out (subagents' edits)", async () => {
-    answer(TURN_ITEMS);
+  it("a subagent's edit is in the list and says whose it is", async () => {
+    answer([
+      TURN_ITEMS[0],
+      { ...edit("a-edit", 1, "/w/src/b.ts", "x\n", "y\n"), agent: "a0b1c2d3e4", agent_label: "구현 워커" },
+    ]);
     await mount(TURN);
-    expect(note()).toContain(TURN_SUBAGENT_NOTE);
+    expect(head()).toBe("턴 3 · 수정 2건");
+    const r = rows();
+    expect(r.map((e) => e.querySelector(".diff-review-agent")?.textContent ?? null)).toEqual([null, "⤷ 구현 워커"]);
+    expect(r[1].getAttribute("title")).toContain("서브에이전트 a0b1c2d3e4");
+  });
+
+  it("says how many subagent records it had to leave out — and nothing when none", async () => {
+    answer(TURN_ITEMS, 2);
+    await mount(TURN);
+    expect(note()).toContain("서브에이전트 기록 2개(meta 없음)는 빠졌습니다");
+    answer(TURN_ITEMS, 0);
+    await act(async () => button("목록 새로고침").click());
+    await flush();
+    expect(note()).not.toContain("빠졌습니다");
   });
 
   it("a turn without edits says so", async () => {
     answer([]);
     await mount(TURN);
     expect(host.querySelector(".diff-review-msg")?.textContent).toBe(
-      "변경 없음 — 이 턴에는 파일을 고친 항목이 없습니다",
+      "변경 없음 — 이 턴에는 (서브에이전트를 포함해) 파일을 고친 항목이 없습니다",
     );
   });
 });

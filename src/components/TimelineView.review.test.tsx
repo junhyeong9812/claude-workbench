@@ -42,6 +42,7 @@ const it_ = (id: string, turn: number, diffs: TimelineItem["diffs"], seq = 1): T
 const EDIT = it_("t-edit", 1, [{ path: "/w/a.ts", old_text: "a", new_text: "b" }], 1);
 const READ = it_("t-read", 1, [], 2);
 const READ2 = it_("t-read2", 2, [], 3);
+const READ3 = it_("t-read3", 3, [], 4);
 const SUB_EDIT = it_("t-sub", 1, [{ path: "/w/c.ts", old_text: "o", new_text: "n" }]);
 const AGENT: SubagentView = {
   id: "agent-1",
@@ -82,10 +83,11 @@ function Timeline({
 }) {
   return (
     <TimelineView
-      items={[EDIT, READ, READ2]}
+      items={[EDIT, READ, READ2, READ3]}
       turns={new Map([
         [1, "q1"],
         [2, "q2"],
+        [3, "q3"],
       ])}
       answers={new Map()}
       dates={new Map()}
@@ -98,15 +100,15 @@ function Timeline({
 }
 
 describe("where the entry point shows", () => {
-  it("on edit rows and on a turn head whose turn edited something — nowhere else", async () => {
+  it("on edit rows and on a turn head whose turn edited or spawned a subagent — nowhere else", async () => {
     await render(<Timeline onReview={() => {}} />);
     const where = buttons().map((b) => {
       const row = rowOf(b)!;
       return row.getAttribute("data-tcid") ?? `turn ${row.getAttribute("data-turn")}`;
     });
-    // Turn 2 has only a read (and a subagent's edit, which a turn review leaves
-    // out) — its head gets no button. Reads get none.
-    expect(where.sort()).toEqual(["t-edit", "t-sub", "turn 1"]);
+    // Turn 2 has only a read of its own but spawned a subagent (whose edits a
+    // turn review includes) — its head gets a button. Turn 3 only read: none.
+    expect(where.sort()).toEqual(["t-edit", "t-sub", "turn 1", "turn 2"]);
   });
 
   it("without a handler there is no entry point at all", async () => {
@@ -124,7 +126,9 @@ describe("what a click asks for", () => {
     const asked = got.map((t) =>
       t.kind === "item" ? `item ${t.item.tool_call_id} ${t.agent ?? "-"}` : `turn ${t.session} ${t.turn}`,
     );
-    expect(asked.sort()).toEqual([`item t-edit -`, `item t-sub agent-1`, `turn ${SID} 1`].sort());
+    expect(asked.sort()).toEqual(
+      [`item t-edit -`, `item t-sub agent-1`, `turn ${SID} 1`, `turn ${SID} 2`].sort(),
+    );
     expect(onSelect).not.toHaveBeenCalled(); // the button does not select the row
   });
 

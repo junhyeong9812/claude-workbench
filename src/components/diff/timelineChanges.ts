@@ -11,6 +11,16 @@ export interface ChangeItem {
   seq: number;
   title: string;
   diffs: { path: string; old_text: string | null; new_text: string }[];
+  /** Set when a subagent made this edit: its id, and the spawning call's description. */
+  agent?: string;
+  agent_label?: string;
+}
+
+/** Wire type of the `claude_change_items` answer (`ChangeItems`). */
+export interface ChangeItems {
+  items: ChangeItem[];
+  /** Turn lookup: subagent records of the session whose turn is unknown (left out). */
+  unattributed_agents: number;
 }
 
 /**
@@ -39,11 +49,17 @@ export interface TimelineChange {
   newText: string;
   /** Lines added / removed by this fragment; null when too large to count. */
   stat: { added: number; removed: number } | null;
+  /** The subagent that made it (null = the session itself), and its spawning call's description. */
+  agent: string | null;
+  agentLabel: string | null;
 }
 
 /**
- * The rows of a timeline review from the recorded calls (pure): calls in time
- * (`seq`) order, each call's fragments in its own order. A file edited several
+ * The rows of a timeline review from the recorded calls (pure): calls in the
+ * order the record gives them — a turn's answer already has each subagent's
+ * edits right after the call that spawned it, and `seq` only orders calls of
+ * one transcript, so it must not reorder across them — each call's fragments
+ * in its own order. A file edited several
  * times stays several rows — each row is one change, not the file's net change
  * (that is the uncommitted review's job). A call without fragments is no row.
  *
@@ -55,7 +71,7 @@ export interface TimelineChange {
 export function timelineChanges(session: string, items: readonly ChangeItem[]): TimelineChange[] {
   const out: TimelineChange[] = [];
   let order = 0;
-  for (const it of [...items].sort((a, b) => a.seq - b.seq)) {
+  for (const it of items) {
     if (it.diffs.length === 0) continue;
     order++;
     const id = changeId("", { kind: "item", session, toolCallId: it.tool_call_id });
@@ -72,6 +88,8 @@ export function timelineChanges(session: string, items: readonly ChangeItem[]): 
         oldText: d.old_text,
         newText: d.new_text,
         stat: lineStat(d.old_text ?? "", d.new_text),
+        agent: it.agent ?? null,
+        agentLabel: it.agent_label ?? null,
       });
     });
   }
@@ -101,9 +119,9 @@ const LOOKUP_ERRORS: Record<string, string> = {
  * session's record (`claude_change_items` — transcript, else the saved
  * snapshot). `project` is the session's project (where the snapshot lives).
  */
-export async function loadChangeItems(project: string, scope: TimelineScope): Promise<ChangeItem[]> {
+export async function loadChangeItems(project: string, scope: TimelineScope): Promise<ChangeItems> {
   try {
-    return await invoke<ChangeItem[]>("claude_change_items", {
+    return await invoke<ChangeItems>("claude_change_items", {
       project,
       uuid: scope.session,
       agentId: scope.kind === "item" ? (scope.agent ?? null) : null,

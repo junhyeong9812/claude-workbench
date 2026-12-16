@@ -551,7 +551,14 @@ export function TimelineView({
             {!collapsed && (() => {
               const tCollapsed = collapsedTurns.has(turn);
               const diffCount = turnItems.reduce((a, it) => a + it.diffs.length, 0);
-              const reviewSession = onReview ? turnReviewSession(turnItems) : null;
+              // A turn that spawned subagents may hold their edits (not in the payload).
+              const reviewSession = onReview
+                ? turnReviewSession(
+                    turnItems,
+                    turnItems.some((it) => agentsByParent.has(it.tool_call_id)) ||
+                      (orphanAgentsByTurn.get(turn)?.length ?? 0) > 0,
+                  )
+                : null;
               return (
           <div className="timeline-turn">
             <div

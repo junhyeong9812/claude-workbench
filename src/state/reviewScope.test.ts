@@ -199,4 +199,13 @@ describe("timeline review requests", () => {
     expect(turnReviewSession([read, read])).toBeNull();
     expect(turnReviewSession([read, edit])).toBe(SID);
   });
+
+  it("a turn that spawned a subagent has an entry point even without its own edit", () => {
+    // A finished subagent's items are not in the payload — whether it edited is
+    // learned by opening the review.
+    const agentCall = { session_id: SID, diffs: [] };
+    expect(turnReviewSession([agentCall], true)).toBe(SID);
+    expect(turnReviewSession([agentCall], false)).toBeNull();
+    expect(turnReviewSession([], true)).toBeNull(); // no item → no session to name
+  });
 });

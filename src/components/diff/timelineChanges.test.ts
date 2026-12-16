@@ -20,12 +20,13 @@ const item = (id: string, seq: number, diffs: ChangeItem["diffs"]): ChangeItem =
   diffs,
 });
 
-// The shapes the mapper records (core/src/jsonl/map/extract.rs), out of seq order.
+// The shapes the mapper records (core/src/jsonl/map/extract.rs), in the order
+// the backend answers (time order, subagent edits after their spawning call).
 const ITEMS: ChangeItem[] = [
-  item("t-edit2", 30, [{ path: "/w/a.ts", old_text: "let a = 2;\n", new_text: "let a = 3;\n" }]),
   item("t-edit", 10, [{ path: "/w/a.ts", old_text: "let a = 1;\n", new_text: "let a = 2;\nlet b = 0;\n" }]),
   item("t-read", 15, []),
   item("t-write", 20, [{ path: "/w/new.md", old_text: null, new_text: "# new\nbody\n" }]),
+  item("t-edit2", 30, [{ path: "/w/a.ts", old_text: "let a = 2;\n", new_text: "let a = 3;\n" }]),
   item("t-multi", 40, [
     { path: "/w/b.ts", old_text: "x", new_text: "y" },
     { path: "/w/b.ts", old_text: "p\nq\n", new_text: "" },
@@ -35,7 +36,7 @@ const ITEMS: ChangeItem[] = [
 describe("timelineChanges — rows of a timeline review", () => {
   const rows = timelineChanges(SID, ITEMS);
 
-  it("one row per fragment, calls in time order, a call without fragments left out", () => {
+  it("one row per fragment, calls in the record's order, a call without fragments left out", () => {
     expect(rows.map((r) => r.key)).toEqual(["t-edit#0", "t-write#0", "t-edit2#0", "t-multi#0", "t-multi#1"]);
     expect(rows.map((r) => r.order)).toEqual([1, 2, 3, 4, 4]);
     expect(rows.find((r) => r.toolCallId === "t-read")).toBeUndefined();
@@ -72,11 +73,18 @@ describe("timelineChanges — rows of a timeline review", () => {
     expect(rows[4].stat).toEqual({ added: 0, removed: 2 });
   });
 
-  it("subagent items come in the same shape and make the same rows", () => {
+  it("subagent items make the same rows, say whose they are, and keep the record's order", () => {
     // A subagent's records carry the parent session's id (measured 2026-12-15),
-    // so its change id names the parent session too.
-    const sub = timelineChanges(SID, [item("t-sub", 3, [{ path: "/w/c.ts", old_text: "o", new_text: "n" }])]);
-    expect(sub.map((r) => [r.changeId, r.order, r.tool])).toEqual([[`${SID}:t-sub`, 1, "Edit"]]);
+    // so its change id names the parent session too. Its seq counts its own
+    // transcript (here 3 < the main call's 10) — the backend's order stands.
+    const sub = timelineChanges(SID, [
+      ITEMS[0],
+      { ...item("t-sub", 3, [{ path: "/w/c.ts", old_text: "o", new_text: "n" }]), agent: "a9", agent_label: "구현" },
+    ]);
+    expect(sub.map((r) => [r.changeId, r.order, r.agent, r.agentLabel])).toEqual([
+      [`${SID}:t-edit`, 1, null, null],
+      [`${SID}:t-sub`, 2, "a9", "구현"],
+    ]);
   });
 
   it("no edits → no rows", () => {
@@ -107,7 +115,7 @@ describe("loadChangeItems — read by address", () => {
   });
 
   it("an item asks for its tool call (and the subagent's transcript when it has one)", async () => {
-    invoke.mockResolvedValue([]);
+    invoke.mockResolvedValue({ items: [], unattributed_agents: 0 });
     await loadChangeItems("/w", { kind: "item", session: SID, toolCallId: "t1" });
     await loadChangeItems("/w", { kind: "item", session: SID, toolCallId: "t2", agent: "a9" });
     expect(invoke.mock.calls).toEqual([
@@ -117,7 +125,7 @@ describe("loadChangeItems — read by address", () => {
   });
 
   it("a turn asks for the turn number", async () => {
-    invoke.mockResolvedValue([]);
+    invoke.mockResolvedValue({ items: [], unattributed_agents: 0 });
     await loadChangeItems("/w", { kind: "turn", session: SID, turn: 5 });
     expect(invoke.mock.calls[0]).toEqual([
       "claude_change_items",

@@ -6230,3 +6230,11 @@ body {
   color: var(--fg);
   border-color: var(--accent);
 }
+.diff-review-agent {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9em;
+  color: var(--accent);
+}

@@ -30,13 +30,23 @@ type ReviewList =
       /** Branch scope only: the checked-out branch ("" when HEAD is detached). */
       branch: string | null;
     }
-  | { kind: "timeline"; changes: TimelineChange[] };
+  | {
+      kind: "timeline";
+      changes: TimelineChange[];
+      /** Subagent records left out of a turn because their turn is unknown. */
+      unattributed: number;
+    };
 
 /** The list of `scope`: git's changed files, or the session record's edits. */
 async function loadReview(cwd: string, scope: ReviewScope): Promise<ReviewList> {
   if (isTimelineScope(scope)) {
     // `cwd` of a timeline scope is the session's project (its snapshot's key).
-    return { kind: "timeline", changes: timelineChanges(scope.session, await loadChangeItems(cwd, scope)) };
+    const got = await loadChangeItems(cwd, scope);
+    return {
+      kind: "timeline",
+      changes: timelineChanges(scope.session, got.items),
+      unattributed: got.unattributed_agents,
+    };
   }
   return loadGitReview(cwd, scope);
 }
@@ -122,7 +132,7 @@ function emptyText(scope: ReviewScope, got: ReviewList): string {
     case "item":
       return "수정 조각 없음 — 이 항목은 파일을 고친 기록이 없습니다";
     case "turn":
-      return "변경 없음 — 이 턴에는 파일을 고친 항목이 없습니다";
+      return "변경 없음 — 이 턴에는 (서브에이전트를 포함해) 파일을 고친 항목이 없습니다";
   }
 }
 
@@ -132,9 +142,9 @@ export const FRAGMENT_NOTE =
 /** Says what a Write row's right side is. */
 export const WRITE_NOTE =
   "Write — 이 호출이 쓴 파일 전체 내용입니다. 이전 내용은 기록에 없어 빈 쪽(새 파일)과 견줍니다";
-/** Says what a turn's list leaves out. */
-export const TURN_SUBAGENT_NOTE =
-  "서브에이전트의 수정은 이 목록에 없습니다 — 서브에이전트 항목의 diff로 열어 봅니다";
+/** Says what a turn's list had to leave out: subagent records whose turn is unknown. */
+export const unattributedNote = (n: number): string =>
+  `어느 턴의 것인지 알 수 없는 서브에이전트 기록 ${n}개(meta 없음)는 빠졌습니다 — 이 턴의 것일 수도 있습니다`;
 
 /**
  * Review tab (dock panel kind `review`): every changed file of one scope —
@@ -351,7 +361,9 @@ export function ReviewView({
         <div className="diff-review-note">
           <span>{FRAGMENT_NOTE}</span>
           {currentChange?.tool === "Write" && <span>{WRITE_NOTE}</span>}
-          {scope.kind === "turn" && <span>{TURN_SUBAGENT_NOTE}</span>}
+          {scope.kind === "turn" && value?.kind === "timeline" && value.unattributed > 0 && (
+            <span className="diff-review-err">{unattributedNote(value.unattributed)}</span>
+          )}
         </div>
       )}
       {/* A refresh that failed keeps the list it had and says why. */}
@@ -408,7 +420,7 @@ function ChangeRow({
       className={`diff-review-file${selected ? " sel" : ""}`}
       role="option"
       aria-selected={selected}
-      title={`${change.tool} ${change.path}\n${change.changeId}`}
+      title={`${change.tool} ${change.path}\n${change.changeId}${change.agent ? `\n서브에이전트 ${change.agent}` : ""}`}
       onClick={onSelect}
     >
       <span className="diff-review-order">
@@ -416,6 +428,11 @@ function ChangeRow({
         {change.fragments > 1 ? `.${change.fragment}` : ""}
       </span>
       <span className="diff-review-file-name">{name}</span>
+      {change.agent && (
+        <span className="diff-review-agent" title={`서브에이전트 ${change.agent}`}>
+          ⤷ {change.agentLabel ?? change.agent.slice(0, 8)}
+        </span>
+      )}
       {change.stat && (
         <span className="diff-review-stat">
           <span className="diff-review-add">+{change.stat.added}</span>

@@ -150,14 +150,20 @@ export function turnReview(project: string, session: string, turn: number): Revi
 }
 
 /**
- * The session a turn's "diff로 보기" opens, or null when the turn has no edit
- * (no entry point then). The turn's items all belong to one session; the first
- * edit item's `session_id` names it. Pure.
+ * The session a turn's "diff로 보기" opens, or null when the turn can have no
+ * edit (no entry point then). A turn can have edits when one of its own items
+ * edited a file, or when it spawned a subagent (`spawnedAgents`) — a finished
+ * subagent's items are not in the payload, so whether it edited is learned only
+ * by opening the review (an empty turn then says so). The turn's items all
+ * belong to one session; its first item's `session_id` names it. Pure.
  */
 export function turnReviewSession(
   turnItems: readonly { session_id: string; diffs: readonly unknown[] }[],
+  spawnedAgents = false,
 ): string | null {
-  return turnItems.find((it) => it.diffs.length > 0)?.session_id ?? null;
+  if (turnItems.length === 0) return null;
+  const edits = spawnedAgents || turnItems.some((it) => it.diffs.length > 0);
+  return edits ? turnItems[0].session_id : null;
 }
 
 /**
