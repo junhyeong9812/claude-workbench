@@ -598,6 +598,7 @@ pub async fn claude_change_items(
         agent_id: agent_id.as_deref(),
         tool_call_id: tool_call_id.as_deref(),
         turn,
+        budget: CHANGE_BODY_BUDGET,
     };
     check_address(&addr).map_err(AppError::new)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -607,6 +608,7 @@ pub async fn claude_change_items(
             agent_id: agent_id.as_deref(),
             tool_call_id: tool_call_id.as_deref(),
             turn,
+            budget: CHANGE_BODY_BUDGET,
         };
         let jsonl = match core_lib::jsonl::claude_projects_root() {
             Some(r) => core_lib::jsonl::find_session_jsonl(&r, &uuid)
@@ -634,6 +636,8 @@ struct Lookup<'a> {
     agent_id: Option<&'a str>,
     tool_call_id: Option<&'a str>,
     turn: Option<u64>,
+    /// 응답 본문 예산(바이트) — 커맨드는 [`CHANGE_BODY_BUDGET`], 테스트는 작은 값.
+    budget: u64,
 }
 
 /// 주소가 말이 되나 — uuid·agent_id 는 경로 조각이 되므로 안전한 id 여야 하고
@@ -691,8 +695,8 @@ fn change_items_in(
                 it.agent_label = agent_label.clone();
             }
             // 호출 하나가 예산을 넘으면(거대한 Write) 그것도 본문 없이 — 화면이 크기를 말한다.
-            apply_budget(&mut items, CHANGE_BODY_BUDGET);
-            return Ok(ChangeItems { items, unattributed_agents: 0, body_budget: CHANGE_BODY_BUDGET });
+            apply_budget(&mut items, a.budget);
+            return Ok(ChangeItems { items, unattributed_agents: 0, body_budget: a.budget });
         }
         (None, Some(n)) => n,
         (None, None) => unreachable!("checked above"),
@@ -716,8 +720,8 @@ fn change_items_in(
         agents.insert(aid.clone(), sub.items);
     }
     let mut items = assemble_turn(&rec, n, &metas, &agents)?;
-    apply_budget(&mut items, CHANGE_BODY_BUDGET);
-    Ok(ChangeItems { items, unattributed_agents, body_budget: CHANGE_BODY_BUDGET })
+    apply_budget(&mut items, a.budget);
+    Ok(ChangeItems { items, unattributed_agents, body_budget: a.budget })
 }
 
 #[cfg(test)]
@@ -1129,7 +1133,7 @@ mod tests {
 
     /// 턴 조회 — 커맨드 본문(`change_items_in`) 그대로.
     fn turn_lookup(f: &Fixture, n: u64) -> Result<ChangeItems, String> {
-        let a = Lookup { project: "/w", uuid: SID, agent_id: None, tool_call_id: None, turn: Some(n) };
+        let a = Lookup { project: "/w", uuid: SID, agent_id: None, tool_call_id: None, turn: Some(n), budget: CHANGE_BODY_BUDGET };
         change_items_in(&a, Some(&f.main()), || Ok(None))
     }
     fn rows(c: &ChangeItems) -> Vec<(String, Option<String>)> {
@@ -1262,7 +1266,7 @@ mod tests {
     // ---- K3: 커맨드 본문(경로를 인자로 받는 함수)을 직접 부른다 ----
 
     fn lookup<'a>(agent: Option<&'a str>, item: Option<&'a str>, turn: Option<u64>) -> Lookup<'a> {
-        Lookup { project: "/w", uuid: SID, agent_id: agent, tool_call_id: item, turn }
+        Lookup { project: "/w", uuid: SID, agent_id: agent, tool_call_id: item, turn, budget: CHANGE_BODY_BUDGET }
     }
 
     #[test]
@@ -1363,7 +1367,7 @@ mod tests {
     fn a_workflow_agents_item_is_found_by_its_agent_id() {
         let f = session_dir();
         with_workflow_agent(&f, "aW", serde_json::json!({"agentType":"workflow-subagent"}));
-        let a = Lookup { project: "/w", uuid: SID, agent_id: Some("aW"), tool_call_id: Some("aW-e1"), turn: None };
+        let a = Lookup { project: "/w", uuid: SID, agent_id: Some("aW"), tool_call_id: Some("aW-e1"), turn: None, budget: CHANGE_BODY_BUDGET };
         let got = change_items_in(&a, Some(&f.main()), || Ok(None)).unwrap();
         assert_eq!(got.items[0].diffs[0].new_text, "w2\n");
     }
@@ -1373,7 +1377,7 @@ mod tests {
     #[test]
     fn a_subagents_item_opened_by_itself_says_whose_it_is() {
         let f = session_dir();
-        let a = Lookup { project: "/w", uuid: SID, agent_id: Some("aB"), tool_call_id: Some("b-e1"), turn: None };
+        let a = Lookup { project: "/w", uuid: SID, agent_id: Some("aB"), tool_call_id: Some("b-e1"), turn: None, budget: CHANGE_BODY_BUDGET };
         let got = change_items_in(&a, Some(&f.main()), || Ok(None)).unwrap();
         assert_eq!((got.items[0].agent.as_deref(), got.items[0].agent_label.as_deref()), (Some("aB"), Some("중첩 B")));
         // The session's own item stays unattributed to any agent.
@@ -1442,5 +1446,47 @@ mod tests {
         assert!(got.items.iter().all(|c| !c.deferred), "the fixture is small");
         let wire = serde_json::to_value(&got).unwrap();
         assert!(wire["items"][0].get("deferred").is_none(), "unset flags stay off the wire");
+    }
+
+    // ---- P2: the budget held on the real lookup paths (transcript and snapshot) ----
+
+    fn assert_deferred(c: &ChangeItem) {
+        assert!(c.deferred, "{} should be deferred", c.tool_call_id);
+        assert!(c.diffs.is_empty(), "{}: no fragment bodies", c.tool_call_id);
+        assert!(!c.paths.is_empty() && c.body_bytes.is_some(), "{}: address, files, size stay", c.tool_call_id);
+    }
+
+    #[test]
+    fn a_turn_read_from_the_transcript_defers_every_call_from_the_first_over_the_budget() {
+        let f = session_dir();
+        // m-e1 = 22 bytes, a-e1 = 6 → 28 ≤ 30; b-e1 (+6) passes it.
+        let a = Lookup { budget: 30, ..lookup(None, None, Some(1)) };
+        let got = change_items_in(&a, Some(&f.main()), || Ok(None)).unwrap();
+        assert_eq!(got.body_budget, 30);
+        assert_eq!(rows(&got)[..3], [row("m-e1", None), row("a-e1", Some("aA")), row("b-e1", Some("aB"))]);
+        assert!(!got.items[0].deferred && !got.items[1].deferred);
+        got.items[2..].iter().for_each(assert_deferred);
+        assert_eq!(got.items[2].paths, [std::path::PathBuf::from("/w/c.ts")]);
+        assert_eq!(got.items[2].body_bytes, Some(6));
+    }
+
+    #[test]
+    fn an_item_read_from_the_transcript_over_the_budget_is_deferred() {
+        let f = session_dir();
+        let a = Lookup { budget: 10, ..lookup(None, Some("m-e1"), None) };
+        let got = change_items_in(&a, Some(&f.main()), || Ok(None)).unwrap();
+        assert_deferred(&got.items[0]);
+        assert_eq!(got.items[0].body_bytes, Some(22));
+    }
+
+    #[test]
+    fn the_snapshot_path_holds_the_budget_too() {
+        let snap = || Ok(Some(Recorded { items: vec![ti("s-1", 1, 1, true), ti("s-2", 1, 2, true)], turns: vec![1] }));
+        // Each fragment is "o" + "n" = 2 bytes.
+        let turn = change_items_in(&Lookup { budget: 3, ..lookup(None, None, Some(1)) }, None, snap).unwrap();
+        assert!(!turn.items[0].deferred);
+        assert_deferred(&turn.items[1]);
+        let item = change_items_in(&Lookup { budget: 1, ..lookup(None, Some("s-1"), None) }, None, snap).unwrap();
+        assert_deferred(&item.items[0]);
     }
 }
