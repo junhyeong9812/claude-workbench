@@ -32,7 +32,6 @@ beforeEach(() => {
   });
   useAppStore.setState({
     gitHistory: { root: "/r", commit: C, surfaceId: "primary", rootIsRepo: true },
-    gitHistoryFile: null,
     diffRequest: { primary: null, secondary: null },
     claudeOpenRequest: { primary: null, secondary: null },
   });
@@ -97,7 +96,7 @@ describe("commit sidebar → review tab (history opened from the primary surface
 describe("N1 — 🤖 리뷰 beside a restored old commit-diff tab", () => {
   it("refers to the old tab's id when that is the tab the dock activates", async () => {
     const legacy = `diff:/r:${C}`;
-    const api = { getPanel: (id: string) => (id === legacy ? { id } : undefined) } as unknown as DockviewApi;
+    const api = { panels: [], getPanel: (id: string) => (id === legacy ? { id } : undefined) } as unknown as DockviewApi;
     registerSurface("primary", api);
     try {
       await mount();
@@ -121,8 +120,8 @@ describe("N3 — the sidebar sends its requests to the surface the history was o
 
   it("opened from the secondary surface: 🤖 리뷰 opens tab and session there, beside that dock's tab", async () => {
     const legacy = `diff:/r:${C}`;
-    const secondary = { getPanel: (id: string) => (id === legacy ? { id } : undefined) } as unknown as DockviewApi;
-    const primary = { getPanel: () => undefined } as unknown as DockviewApi;
+    const secondary = { panels: [], getPanel: (id: string) => (id === legacy ? { id } : undefined) } as unknown as DockviewApi;
+    const primary = { panels: [], getPanel: () => undefined } as unknown as DockviewApi;
     registerSurface("secondary", secondary);
     registerSurface("primary", primary);
     try {

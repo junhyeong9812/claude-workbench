@@ -340,13 +340,13 @@ describe("commit file view — parent ↔ commit", () => {
 
   it("pins the sides from the commit's list, passes a rename's old path, and lists once per commit", async () => {
     answer({ git_compare_files: list, git_compare_file: { left: text("1\n"), right: text("2\n") } });
-    await render(<CommitFileView root="/r" commit={C} path="new.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="new.ts" onEscape={() => {}} />);
     expect(calls("git_compare_files")).toEqual([{ cwd: "/r", target: { kind: "commit", hash: C } }]);
     expect(calls("git_compare_file")).toEqual([
       { cwd: "/r", left: P, right: { kind: "commit", hash: C }, path: "new.ts", oldPath: "old.ts" },
     ]);
     // ↑/↓ in the sidebar: another file of the same commit — no second list call.
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={() => {}} />);
     expect(calls("git_compare_files")).toHaveLength(1);
     expect(calls("git_compare_file")[1]).toMatchObject({ path: "b.ts", oldPath: null });
     expect(host.querySelector(".cm-editor")).not.toBeNull();
@@ -357,7 +357,7 @@ describe("commit file view — parent ↔ commit", () => {
       git_compare_files: { ...list, left: ABSENT, files: [{ path: "a.ts", old_path: null, status: "A" }] },
       git_compare_file: { left: ABSENT, right: text("a\n") },
     });
-    await render(<CommitFileView root="/r" commit={C} path="a.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="a.ts" onEscape={() => {}} />);
     expect(calls("git_compare_file")[0]).toMatchObject({ left: ABSENT });
     expect(host.querySelector(".diff-view-note")?.textContent).toBe("새 파일");
   });
@@ -368,8 +368,8 @@ describe("commit file view — parent ↔ commit", () => {
       git_compare_file: { left: text("1\n"), right: text("2\n") },
       git_commit_file_content: "full text",
     });
-    const onClose = vi.fn();
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={onClose} />);
+    const onEscape = vi.fn();
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={onEscape} />);
     await act(async () => button("원본").click());
     await flush();
     expect(calls("git_commit_file_content")).toEqual([{ cwd: "/r", hash: C, path: "b.ts" }]);
@@ -378,7 +378,7 @@ describe("commit file view — parent ↔ commit", () => {
     await act(async () => {
       view.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onEscape).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -459,9 +459,9 @@ describe("late answers never paint over the current file", () => {
       if (cmd === "git_compare_file" && args.path === "b.ts") return { left: text("b0\n"), right: text("B-NEW\n") };
       throw new Error(`unexpected ${cmd}`);
     });
-    await render(<CommitFileView root="/r" commit={C} path="a.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="a.ts" onEscape={() => {}} />);
     expect(msg()).toBe("불러오는 중…");
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={() => {}} />);
     expect(shownDoc()).toBe("B-NEW\n");
     await act(async () => slowA.resolve({ left: text("a0\n"), right: text("A-OLD\n") }));
     await flush();
@@ -476,8 +476,8 @@ describe("late answers never paint over the current file", () => {
       if (cmd === "git_compare_file") return { left: text("b0\n"), right: text("B-NEW\n") };
       throw new Error(`unexpected ${cmd}`);
     });
-    await render(<CommitFileView root="/r" commit={C} path="a.ts" onClose={() => {}} />);
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="a.ts" onEscape={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={() => {}} />);
     await act(async () => slowA.reject("A 실패"));
     await flush();
     expect(host.querySelector("[role=alert]")).toBeNull();
@@ -537,7 +537,7 @@ describe("commit file view — a failure is shown and retry really asks again", 
       if (cmd === "git_compare_file") return { left: text("1\n"), right: text("RETRIED\n") };
       throw new Error(`unexpected ${cmd}`);
     });
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={() => {}} />);
     expect(host.querySelector("[role=alert]")?.textContent).toContain("커밋을 찾을 수 없습니다");
     expect(host.querySelector(".cm-editor")).toBeNull();
     await act(async () => button("다시 시도").click());
@@ -584,13 +584,13 @@ describe("commit file view — behaviour kept from before (spec §2)", () => {
     sidebar.tabIndex = 0;
     document.body.appendChild(sidebar);
     try {
-      const onClose = vi.fn();
-      await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={onClose} />);
+      const onEscape = vi.fn();
+      await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={onEscape} />);
       const view = host.querySelector(".commit-file-view") as HTMLElement;
       view.focus();
       await keydown(view, { key: "ArrowLeft", ctrlKey: true });
       expect(document.activeElement).toBe(sidebar);
-      expect(onClose).not.toHaveBeenCalled();
+      expect(onEscape).not.toHaveBeenCalled();
       // A plain ← is not the hand-back.
       view.focus();
       await keydown(view, { key: "ArrowLeft" });
@@ -600,14 +600,13 @@ describe("commit file view — behaviour kept from before (spec §2)", () => {
     }
   });
 
-  it("Esc closes from the diff mode too, and the ✕ closes", async () => {
+  it("Esc reaches the tab from the diff mode too (the tab's × closes — no ✕ of its own)", async () => {
     answer({ git_compare_files: list, git_compare_file: { left: text("1\n"), right: text("2\n") } });
-    const onClose = vi.fn();
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={onClose} />);
+    const onEscape = vi.fn();
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={onEscape} />);
     await keydown(host.querySelector(".commit-file-view")!, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
-    await act(async () => (host.querySelector(".commit-file-view-x") as HTMLElement).click());
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".commit-file-view-x")).toBeNull();
   });
 
   it("starts in diff mode; 원본 → diff goes back to the line diff", async () => {
@@ -616,7 +615,7 @@ describe("commit file view — behaviour kept from before (spec §2)", () => {
       git_compare_file: { left: text("1\n"), right: text("DIFF-RIGHT\n") },
       git_commit_file_content: "full text",
     });
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={() => {}} />);
     expect(calls("git_commit_file_content")).toHaveLength(0); // the diff, not the content, first
     expect(shownDoc()).toBe("DIFF-RIGHT\n");
     await act(async () => button("원본").click());
@@ -634,7 +633,7 @@ describe("commit file view — behaviour kept from before (spec §2)", () => {
       git_compare_file: { left: text("1\n"), right: text("2\n") },
       git_commit_file_content: new Error("경로가 이 커밋에 없습니다"),
     });
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={() => {}} />);
     await act(async () => button("원본").click());
     await flush();
     expect(host.querySelector(".commit-file-view-body")?.textContent).toContain("경로가 이 커밋에 없습니다");
@@ -646,7 +645,7 @@ describe("commit file view — behaviour kept from before (spec §2)", () => {
       git_compare_file: { left: text("1\n"), right: text("2\n") },
       git_commit_file_content: "# Title\n",
     });
-    await render(<CommitFileView root="/r" commit={C} path="r.md" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="r.md" onEscape={() => {}} />);
     await act(async () => button("원본").click());
     await flush();
     expect(host.querySelector(".commit-file-md h1")?.textContent).toBe("Title");
@@ -662,8 +661,8 @@ describe("commit file view — behaviour kept from before (spec §2)", () => {
       if (cmd === "git_compare_file") return { left: text("1\n"), right: text("2\n") };
       throw new Error(`unexpected ${cmd}`);
     });
-    await render(<CommitFileView root="/r" commit={C} path="b.ts" onClose={() => {}} />);
-    await render(<CommitFileView root="/r" commit={D} path="b.ts" onClose={() => {}} />);
+    await render(<CommitFileView root="/r" commit={C} path="b.ts" onEscape={() => {}} />);
+    await render(<CommitFileView root="/r" commit={D} path="b.ts" onEscape={() => {}} />);
     expect(calls("git_compare_files")).toEqual([
       { cwd: "/r", target: { kind: "commit", hash: C } },
       { cwd: "/r", target: { kind: "commit", hash: D } },

@@ -12,41 +12,43 @@ import { useFileText } from "../hooks/useFileText";
 import type { DroppedFileView } from "./droppedFiles";
 
 /**
- * Read-only file peek viewer (P1): opens as an overlay over the main area; the
- * folder tree drives which file it shows (Enter to open, ↑/↓ to follow). For a
- * markdown file it renders the same 뷰모드 as the change-detail pane (`MarkdownText`
- * — marked+DOMPurify) and `v` toggles to the raw CodeMirror source; other files
- * always show raw source. `Esc` closes; `Ctrl+E` opens it in the editor (P2);
- * `Ctrl+←` returns focus to the tree.
+ * Read-only file viewer — the content of a viewer tab (`ViewerPanel`); the
+ * folder tree drives which file the preview tab shows (Enter to open, ↑/↓ to
+ * follow). For a markdown file it renders the same 뷰모드 as the change-detail
+ * pane (`MarkdownText` — marked+DOMPurify) and `v` toggles to the raw CodeMirror
+ * source; other files always show raw source. `Esc` → `onEscape`; `Ctrl+E` →
+ * `onEditor` (open it in the editor); `Ctrl+←` → `onBack` (focus back to the tree)
+ * — what each does is the tab's call (preview or pinned).
  *
  * `memory` 소스(작업 영역 OS 드롭 — workarea-drop-view): 디스크 경로 없이
  * 메모리 텍스트/이미지 데이터 URL을 표시한다. 이때 파일 읽기·Ctrl+E(에디터)
- * 는 비활성이고, 여러 파일이면 `tabs`로 전환한다. 완전 읽기 전용.
+ * 는 비활성이다. 완전 읽기 전용.
  */
 /** 소스는 디스크 경로 XOR 메모리 콘텐츠 — 둘 다 없거나 둘 다 있는 호출을
- * 타입에서 차단한다(리뷰 W4). 탭 스트립은 메모리(다중 드롭) 분기 전용. */
+ * 타입에서 차단한다(리뷰 W4). */
 type PeekSource =
-  | { path: string; memory?: undefined; tabs?: undefined }
+  | { path: string; memory?: undefined }
   | {
       path?: undefined;
       /** 드롭된 파일의 메모리 콘텐츠 (경로 없음 — 읽기 전용 표시만). */
       memory: DroppedFileView;
-      /** 다중 드롭 탭 스트립 — 첫 파일 활성, 클릭으로 전환. */
-      tabs?: { names: string[]; active: number; onSelect: (i: number) => void };
     };
 
 export function FilePeekViewer({
   path,
-  onClose,
+  onEscape,
+  onBack,
+  onEditor,
   line,
   memory,
-  tabs,
 }: PeekSource & {
-  onClose: () => void;
+  onEscape: () => void;
+  onBack: () => void;
+  /** Ctrl+E — absent for a dropped file (no disk path). */
+  onEditor?: () => void;
   /** 1-based line to jump to (content-search result); forces raw source view. */
   line?: number;
 }) {
-  const requestEditorOpen = useAppStore((s) => s.requestEditorOpen);
   const theme = useAppStore((s) => s.theme);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -112,29 +114,21 @@ export function FilePeekViewer({
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
-          onClose();
-          // Return focus to the tree so navigation can continue (the peek is an
-          // overlay; once closed there's nothing focusable left here).
-          document.getElementById("folder-tree")?.focus();
+          onEscape();
           return;
         }
         if (e.ctrlKey && e.key === "ArrowLeft") {
           // Ctrl+← hands focus back to the tree (mirror of Ctrl+→ in the tree).
           e.preventDefault();
           e.stopPropagation();
-          document.getElementById("folder-tree")?.focus();
+          onBack();
           return;
         }
         if (e.ctrlKey && (e.key === "e" || e.key === "E")) {
           e.preventDefault();
           e.stopPropagation();
-          if (path && !memory) {
-            // 드롭된 메모리 파일은 디스크 경로가 없다 — 에디터 열기 비활성.
-            // P5 경계: 전역 peek 오버레이(앱-전역 단일 인프라) → primary editor.
-            // 표면-지역화는 드래그 자유분할(P6)에서 함께.
-            requestEditorOpen(path);
-            onClose();
-          }
+          // 드롭된 메모리 파일은 디스크 경로가 없다 — 에디터 열기 비활성(onEditor 없음).
+          onEditor?.();
           return;
         }
         if (md && (e.key === "v" || e.key === "V") && !e.ctrlKey && !e.metaKey) {
@@ -156,29 +150,18 @@ export function FilePeekViewer({
         <span className="peek-path">{memory ? "드롭된 파일 — 읽기 전용" : path}</span>
         {md && <ViewModeToggle markdown={markdown} onToggle={() => setMarkdown((v) => !v)} />}
         <span className="peek-hint">
-          {md ? "v 뷰/원본 · " : ""}↑↓ 스크롤 · Ctrl+← 트리 · Esc 닫기
-          {memory ? "" : " · Ctrl+E 에디터"}
-        </span>
-        <span className="peek-x" title="닫기 (Esc)" onClick={onClose}>
-          ×
+          {md ? "v 뷰/원본 · " : ""}↑↓ 스크롤 · Ctrl+← 트리 · Esc 나가기
+          {onEditor ? " · Ctrl+E 에디터" : ""}
         </span>
       </div>
-      {tabs && tabs.names.length > 1 && (
-        <div className="peek-tabs">
-          {tabs.names.map((n, i) => (
-            <button
-              key={`${i}:${n}`}
-              className={`peek-tab${i === tabs.active ? " peek-tab-active" : ""}`}
-              title={n}
-              onClick={() => tabs.onSelect(i)}
-            >
-              {n}
-            </button>
-          ))}
-        </div>
-      )}
       {err ? (
-        <div className="peek-err">{err}</div>
+        // 레이아웃이 복원한 고정 탭의 파일이 그사이 옮겨지거나 지워졌을 수 있다 —
+        // 빈 화면이 아니라 어느 파일을 왜 못 읽었는지 말한다.
+        <div className="peek-err">
+          이 파일을 읽을 수 없습니다 — 옮겨졌거나 지워졌을 수 있습니다: {path}
+          <br />
+          {err}
+        </div>
       ) : isImage ? (
         <div className="peek-body peek-img-body" ref={bodyRef}>
           {imgErr ? (

@@ -4,6 +4,9 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { errText } from "../utils/error";
 import { useAppStore } from "../state/store";
 import { useSurfaceProject, useSurfaceId } from "../state/surfaceContext";
+import { surfaceDock } from "../state/surfaceRegistry";
+import { resolveLayerMode } from "../state/layerRouting";
+import { closePreview, fileViewerRequest, previewFollowing, type ViewerSource } from "../state/viewerPanels";
 import { expandedSetOf } from "../state/treeSelectors";
 import type { DirEntry } from "../types";
 import { TypeBadges } from "./TypeBadges";
@@ -60,11 +63,13 @@ function TreeNode({
   const expanded = useAppStore((s) => expandedSetOf(s, project).has(entry.path));
   const children = useAppStore((s) => s.childrenCache[entry.path]);
   const isCursor = useAppStore((s) => s.treeCursor === entry.path);
-  const isPeeked = useAppStore((s) => s.peekFile === entry.path);
+  const surfaceId = useSurfaceId();
+  // 이 표면의 미리보기 탭이 화면에 띄운 파일의 행.
+  const isPeeked = useAppStore((s) => s.previewPath[surfaceId] === entry.path);
   const toggleExpandedFor = useAppStore((s) => s.toggleExpandedFor);
   const loadChildren = useAppStore((s) => s.loadChildren);
   const setTreeCursor = useAppStore((s) => s.setTreeCursor);
-  const setPeekFile = useAppStore((s) => s.setPeekFile);
+  const requestViewer = useAppStore((s) => s.requestViewer);
 
   useEffect(() => {
     if (entry.is_dir && expanded && !children) {
@@ -75,7 +80,7 @@ function TreeNode({
   const onClick = () => {
     setTreeCursor(entry.path);
     if (entry.is_dir) toggleExpandedFor(project, entry.path);
-    else setPeekFile(entry.path);
+    else requestViewer(fileViewerRequest(entry.path), surfaceId);
     // Focus **this surface's** tree so subsequent ↑/↓ navigate from here (P5:
     // scoped id — 두 트리가 같은 "folder-tree" id면 getElementById가 첫 것만 잡아
     // 부 표면 클릭이 주 표면 트리를 포커스했다).
@@ -171,7 +176,7 @@ export function FolderTree() {
   const loadChildren = useAppStore((s) => s.loadChildren);
   const toggleExpandedFor = useAppStore((s) => s.toggleExpandedFor);
   const setTreeCursor = useAppStore((s) => s.setTreeCursor);
-  const setPeekFile = useAppStore((s) => s.setPeekFile);
+  const requestViewer = useAppStore((s) => s.requestViewer);
   const requestEditorOpen = useAppStore((s) => s.requestEditorOpen);
   const reloadTreeFor = useAppStore((s) => s.reloadTreeFor);
   const reloadDir = useAppStore((s) => s.reloadDir);
@@ -246,11 +251,18 @@ export function FolderTree() {
   const isExpanded = (p: string): boolean =>
     expandedSetOf(useAppStore.getState(), activeProject).has(p); // P5 F2: 이 표면 프로젝트
 
-  // Move the cursor to a node; when the peek viewer is open, follow it onto files
-  // (so ↑/↓ reads through the tree). Keep the moved row in view.
+  /** Open a file in this surface's viewer (the preview tab); `focus` hands focus to it. */
+  const view = (path: string, focus?: boolean) => requestViewer(fileViewerRequest(path, { focus }), surfaceId);
+  const isFile = (path: string) => (s: ViewerSource) => s.kind === "file" && s.path === path;
+
+  // Move the cursor to a node; while this surface's preview tab is on screen,
+  // follow it onto files (so ↑/↓ reads through the tree) — focus stays here. Not
+  // while the dev layer covers the dock: following would flip the layer.
   const moveTo = (node: DirEntry) => {
     setTreeCursor(node.path);
-    if (useAppStore.getState().peekFile != null && !node.is_dir) setPeekFile(node.path);
+    const s = useAppStore.getState();
+    const front = surfaceId === "secondary" || resolveLayerMode(s.projectModes, s.activeProject) === "integrated";
+    if (!node.is_dir && front && previewFollowing(surfaceDock(surfaceId))) view(node.path);
     requestAnimationFrame(() => {
       document
         .querySelector(`[data-tree-path="${CSS.escape(node.path)}"]`)
@@ -264,27 +276,23 @@ export function FolderTree() {
     const cursor = useAppStore.getState().treeCursor;
     const idx = nodes.findIndex((n) => n.path === cursor);
     const cur = idx >= 0 ? nodes[idx] : null;
-    // Ctrl+E opens the cursor file in the editor. Close the peek viewer too — the
-    // editor opens as a dock panel *under* the peek overlay, so leaving the peek
-    // open would hide it.
+    // Ctrl+E opens the cursor file in the editor — the editor tab takes over from
+    // the preview: a preview showing that file closes (as the overlay did).
     if (e.ctrlKey && (e.key === "e" || e.key === "E")) {
       if (cur && !cur.is_dir) {
         e.preventDefault();
         requestEditorOpen(cur.path, surfaceId);
-        setPeekFile(null);
+        closePreview(surfaceDock(surfaceId), isFile(cur.path));
       }
       return;
     }
-    // Ctrl+→ moves focus into the peek viewer (opening it for a file first), so
+    // Ctrl+→ moves focus into the viewer (opening it for a file first), so
     // ↑/↓ scroll its content. Ctrl+← inside the viewer returns focus here —
     // mirrors the change-detail panel's Ctrl+←/→ focus switching.
     if (e.ctrlKey && e.key === "ArrowRight") {
       if (cur && !cur.is_dir) {
         e.preventDefault();
-        setPeekFile(cur.path);
-        requestAnimationFrame(() =>
-          document.querySelector<HTMLElement>(".peek-viewer")?.focus(),
-        );
+        view(cur.path, true);
       }
       return;
     }
@@ -315,18 +323,16 @@ export function FolderTree() {
           if (cur.is_dir) {
             toggleExpandedFor(activeProject, cur.path);
           } else {
-            // Open the peek and hand focus to it, so ↑/↓ scroll its content (like
-            // opening a timeline detail tab). Ctrl+B / Esc return focus to the tree.
-            setPeekFile(cur.path);
-            requestAnimationFrame(() =>
-              document.querySelector<HTMLElement>(".peek-viewer")?.focus(),
-            );
+            // Open the viewer and hand focus to it, so ↑/↓ scroll its content (like
+            // opening a timeline detail tab). Ctrl+← / Esc return focus to the tree.
+            view(cur.path, true);
           }
         }
         break;
       case "Escape":
+        // The tree's Esc closes this surface's preview tab (a pinned tab stays).
         e.preventDefault();
-        setPeekFile(null);
+        closePreview(surfaceDock(surfaceId));
         break;
     }
   };

@@ -38,7 +38,7 @@
   /* ---- z-index layer scale — the single stacking authority. Raw z-index
      numbers are forbidden outside this block (enforced by `npm run css-audit`).
      Values preserve the pre-token stacking order exactly. Bands:
-       main-area layers(0..1) <= sticky(1) < in-panel overlays(10..31) < local menus(40..42)
+       main-area layers(0..1) <= sticky(1) < in-panel overlays(10..32) < local menus(40..42)
        < app modals(100) < global overlays(120..142) < context menu(200)
        < cross-window DnD(9999, always topmost). */
   --z-layer-back: 0;
@@ -46,9 +46,7 @@
   --z-sticky: 1;
   --z-lock: 10;
   --z-pane-modal: 20;
-  --z-peek: 30;
-  --z-peek-above: 31;
-  /* 세션 드래그 배치 프리뷰 — peek 위, 로컬 메뉴 아래. 창간 전송 하이라이트
+  /* 세션 드래그 배치 프리뷰 — dock 위, 로컬 메뉴 아래. 창간 전송 하이라이트
      (--z-dnd)와 달리 dock 내부 배치 전용 레이어. */
   --z-drop-preview: 32;
   --z-local-menu: 40;
@@ -1237,7 +1235,7 @@ body {
 .pane-main {
   /* dockview positions its own children; keep the pane a plain sized box. */
   overflow: hidden;
-  position: relative; /* anchor the file peek viewer overlay + the layer swap */
+  position: relative; /* anchor the layer swap */
 }
 
 /* ---- Main-area layers: integrated (MainArea) and dev (DevView) are both
@@ -1275,11 +1273,10 @@ body {
   z-index: var(--z-layer-back);
 }
 
-/* ---- File peek viewer (P1 — read-only CodeMirror overlay over the main area) ---- */
+/* ---- File viewer (read-only — the content of a viewer tab, ViewerPanel) ---- */
 .peek-viewer {
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-peek);
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -1375,9 +1372,8 @@ body {
 
 /* ---- Git history: per-file peek view (over the main area) ---- */
 .commit-file-view {
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-peek-above);
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -1414,15 +1410,6 @@ body {
 .commit-file-view-spacer {
   flex: 1 1 auto;
   min-width: 0;
-}
-.commit-file-view-x {
-  flex: 0 0 auto;
-  cursor: pointer;
-  font-size: 1.05em;
-  padding: 0 4px;
-}
-.commit-file-view-x:hover {
-  color: var(--fg);
 }
 .commit-file-view-body {
   flex: 1 1 0;
@@ -1568,7 +1555,6 @@ body {
 }
 /* 뷰어 탭(ViewerPanel)의 뿌리 — dock 패널을 꽉 채운다. */
 .peek-panel {
-  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1577,35 +1563,6 @@ body {
 /* 미리보기 탭의 제목은 기울임 — 다른 파일을 고르면 이 탭이 바뀐다는 표시. */
 .main-area .dv-default-tab[data-viewer-preview] .dv-default-tab-content {
   font-style: italic;
-}
-/* 작업 영역 OS 드롭 다중 파일 탭 (workarea-drop-view). */
-.peek-tabs {
-  display: flex;
-  gap: 2px;
-  padding: 2px 8px 0;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-alt);
-}
-.peek-tab {
-  max-width: 180px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 11px;
-  padding: 3px 10px;
-  color: var(--fg-dim);
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-}
-.peek-tab:hover {
-  color: var(--fg);
-}
-.peek-tab-active {
-  color: var(--fg);
-  border-bottom-color: var(--accent);
 }
 .peek-img-body {
   display: flex;
@@ -1645,12 +1602,6 @@ body {
 .peek-hint {
   flex: 0 0 auto;
   opacity: 0.55;
-}
-.peek-x {
-  flex: 0 0 auto;
-  cursor: pointer;
-  font-size: 1.1em;
-  padding: 0 4px;
 }
 .peek-body {
   flex: 1 1 0;

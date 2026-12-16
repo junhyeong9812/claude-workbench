@@ -23,9 +23,7 @@ import { RemoteHostPanel } from "./components/RemoteHostPanel";
 import { GraphPanel } from "./components/GraphPanel";
 import { MainArea } from "./components/MainArea";
 import { DevView } from "./components/DevView";
-import { FilePeekViewer } from "./components/FilePeekViewer";
 import { CommitFilesSidebar } from "./components/CommitFilesSidebar";
-import { CommitFileView } from "./components/CommitFileView";
 import { TermSettingsButton, TermSettingsLayer } from "./components/TermSettingsButton";
 import { SearchPanel } from "./components/SearchPanel";
 import { RunMenu } from "./components/RunMenu";
@@ -45,6 +43,7 @@ import {
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getAllWindows } from "@tauri-apps/api/window";
 import { useAppStore } from "./state/store";
+import { droppedViewerRequest, fileViewerRequest, surfaceOfDrop } from "./state/viewerPanels";
 import {
   useClaudeStatus,
   attentionUuids,
@@ -226,13 +225,9 @@ function AppMain() {
   // 프로젝트는 아래 activeSurfaceProject 파생값으로 노출한다.
   const activeSurfaceId = useAppStore((s) => s.activeSurfaceId);
   const setActiveSurface = useAppStore((s) => s.setActiveSurface);
-  const peekFile = useAppStore((s) => s.peekFile);
-  const peekLine = useAppStore((s) => s.peekLine);
-  const setPeekFile = useAppStore((s) => s.setPeekFile);
+  const requestViewer = useAppStore((s) => s.requestViewer);
   const [searchOpen, setSearchOpen] = useState(false);
   const gitHistory = useAppStore((s) => s.gitHistory);
-  const gitHistoryFile = useAppStore((s) => s.gitHistoryFile);
-  const closeGitHistoryFile = useAppStore((s) => s.closeGitHistoryFile);
 
   const treePanelRef = useRef<ImperativePanelHandle>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -268,12 +263,6 @@ function AppMain() {
   // zustand 갱신 안(마지막 프로젝트 close 포함)과 init() hydration 후 1회
   // 정합화가 담당한다(예전 projects.length>0 이펙트가 마지막 프로젝트 close 시
   // 정리를 건너뛰어 잔존시키던 FD 버그 제거).
-  // 작업 영역에 드롭된 OS 파일들의 메모리 뷰 (workarea-drop-view — 완전 읽기
-  // 전용, 디스크에 아무것도 쓰지 않음). 첫 파일 활성 + 탭 전환.
-  const [droppedPeek, setDroppedPeek] = useState<{
-    files: DroppedFileView[];
-    active: number;
-  } | null>(null);
   // 드롭 처리 직렬화 — 연속 드롭이 겹쳐 절반 상태를 만들지 않게.
   const dropBusyRef = useRef(false);
 
@@ -374,40 +363,12 @@ function AppMain() {
     };
   }, []);
 
-  // P3: droppedPeek 이미지의 objectURL 수명 관리 — 뷰가 교체/닫힐 때 이전
-  // URL들을 revoke(누수 방지). 표시 중 URL은 절대 revoke하지 않는다(집합
-  // 차이만 해제 — 조기 revoke 금지 불변식).
-  const droppedUrlsRef = useRef<string[]>([]);
-  useEffect(() => {
-    const current = (droppedPeek?.files ?? [])
-      .map((f) => f.imageUrl)
-      .filter((u): u is string => !!u && u.startsWith("blob:"));
-    for (const u of droppedUrlsRef.current) {
-      if (!current.includes(u)) URL.revokeObjectURL(u);
-    }
-    droppedUrlsRef.current = current;
-  }, [droppedPeek]);
-  // 언마운트(팝아웃 창 닫힘 등) 시 잔여 revoke — 위 diff effect에 cleanup을
-  // 달면 매 실행 전에 표시 중 URL을 조기 revoke하므로 mount-only로 분리(리뷰).
-  useEffect(
-    () => () => {
-      for (const u of droppedUrlsRef.current) URL.revokeObjectURL(u);
-      droppedUrlsRef.current = [];
-    },
-    [],
-  );
-
-  // 상호 배타(리뷰 W5): 경로 peek이 어떤 경로(트리 클릭·검색 점프)로든 열리면
-  // 드롭 peek을 닫는다 — 오버레이 이중 적층 방지. (역방향은 드롭 처리부의
-  // setPeekFile(null)이 담당.)
-  useEffect(() => {
-    if (peekFile != null) setDroppedPeek(null);
-  }, [peekFile]);
-
   // ①전역 네비게이션 가드: OS 파일 드래그가 앱 어디에 떨어져도 웹뷰가 그
   // 파일로 이동해버리는 기본 동작을 막는다. `Files` 타입에만 개입 — 앱 내부
   // HTML5 드래그(트리 DnD·탭 정렬·창 분리)는 Files가 없어 무관 (spec §2).
-  // ②작업 영역(.pane-main) 드롭 수집: 내용을 읽어 peek 뷰어로 연다.
+  // ②작업 영역(.pane-main) 드롭 수집: 내용을 읽어 파일마다 고정 뷰어 탭으로 연다 —
+  // 떨군 자리가 부 표면이면 그 표면의 dock 에. 본문은 메모리에만 둔다(keepDropped —
+  // 탭이 닫히면 놓아주고 이미지 objectURL 도 그때 해제한다).
   useEffect(() => {
     const isFileDrag = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
     const guard = (e: DragEvent) => {
@@ -418,6 +379,7 @@ function AppMain() {
       e.preventDefault();
       const pane = document.querySelector(".pane-main");
       if (!pane || !(e.target instanceof Node) || !pane.contains(e.target)) return;
+      const surfaceId = surfaceOfDrop(e.target);
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (files.length === 0) return;
       if (dropBusyRef.current) {
@@ -461,8 +423,7 @@ function AppMain() {
             }
           }
           if (loaded.length > 0) {
-            useAppStore.getState().setPeekFile(null); // 경로 기반 peek과 겹치지 않게
-            setDroppedPeek({ files: loaded, active: 0 });
+            useAppStore.getState().requestViewer(droppedViewerRequest(loaded), surfaceId);
           }
           if (notes.length > 0) alert(notes.join("\n"));
         } finally {
@@ -1321,37 +1282,6 @@ function AppMain() {
               <DevView key={activeProject} project={activeProject} />
             </div>
           )}
-          {peekFile && (
-            <FilePeekViewer
-              path={peekFile}
-              line={peekLine ?? undefined}
-              onClose={() => setPeekFile(null)}
-            />
-          )}
-          {droppedPeek && (
-            <FilePeekViewer
-              memory={droppedPeek.files[droppedPeek.active]}
-              tabs={
-                droppedPeek.files.length > 1
-                  ? {
-                      names: droppedPeek.files.map((f) => f.name),
-                      active: droppedPeek.active,
-                      onSelect: (i) =>
-                        setDroppedPeek((prev) => (prev ? { ...prev, active: i } : prev)),
-                    }
-                  : undefined
-              }
-              onClose={() => setDroppedPeek(null)}
-            />
-          )}
-          {gitHistoryFile && (
-            <CommitFileView
-              root={gitHistoryFile.root}
-              commit={gitHistoryFile.commit}
-              path={gitHistoryFile.path}
-              onClose={closeGitHistoryFile}
-            />
-          )}
           {/* P6 드롭 프리뷰 — 떨굴 방향의 반쪽을 하이라이트(zoneHighlight 재사용,
               host-로컬 좌표). center는 렌더 안 함(분할 아님). */}
           {projDrop && projDrop.zone !== "center" && (
@@ -1380,7 +1310,11 @@ function AppMain() {
           root={activeSurfaceProject}
           onClose={() => setSearchOpen(false)}
           onOpen={(path, line) => {
-            setPeekFile(path, line);
+            // 검색한 표면(활성 표면)의 미리보기 탭에 연다 — 검색 루트와 같은 표면.
+            requestViewer(
+              fileViewerRequest(path, { line }),
+              activeSurfaceId === "secondary" && visibleDual ? "secondary" : "primary",
+            );
             setSearchOpen(false);
           }}
         />

@@ -442,10 +442,6 @@ interface AppState {
   loadingDirs: Record<string, boolean>;
   /** Keyboard cursor in the folder tree (focused node path), or null. Transient. */
   treeCursor: string | null;
-  /** File currently shown in the peek viewer overlay, or null (closed). Transient. */
-  peekFile: string | null;
-  /** Optional 1-based line to scroll to in the peek viewer (content-search jump). */
-  peekLine: number | null;
   /** The file each surface's preview tab is showing while it is on screen (the
    * tree highlights that row), or null. Written by the viewer tab. Transient. */
   previewPath: SurfaceSlots<string>;
@@ -463,9 +459,6 @@ interface AppState {
      * the root). */
     rootIsRepo: boolean;
   } | null;
-  /** A file opened from the commit-files sidebar, shown as a peek-style view over
-   * the main area (file content at the commit + diff toggle), or null. Transient. */
-  gitHistoryFile: { root: string; commit: string; path: string } | null;
   /**
    * ── 요청버스 표면 라우팅 (멀티프로젝트 P5 F1 — 표면별 슬롯) ─────────────
    * 아래 라우팅 채널들은 `SurfaceSlots<T>`(`{primary, secondary}`)다. 발행부는
@@ -745,18 +738,13 @@ interface AppState {
   pruneOrphanPopoutGeometry: () => void;
   /** Move the folder-tree keyboard cursor. */
   setTreeCursor: (path: string | null) => void;
-  /** Open/close the peek viewer on a file (null closes it). */
-  setPeekFile: (path: string | null, line?: number) => void;
   /** Record which file a surface's on-screen preview tab shows (null = none). */
   setPreviewPath: (path: string | null, surfaceId: SurfaceId) => void;
-  /** Open the commit-files sidebar for a commit (closes any prior file view). */
+  /** Open the commit-files sidebar for a commit. */
   /** `surfaceId` = the requesting surface (default primary — an origin-less caller). */
   openGitHistory: (root: string, commit: string, surfaceId?: SurfaceId, rootIsRepo?: boolean) => void;
-  /** Close the commit-files sidebar (and any open file view). */
+  /** Close the commit-files sidebar. */
   closeGitHistory: () => void;
-  /** Open/close the peek-style file view for a file in the selected commit. */
-  openGitHistoryFile: (root: string, commit: string, path: string) => void;
-  closeGitHistoryFile: () => void;
   /**
    * 표면별 슬롯 라우팅(P5 F1): 요청 발행부는 자기 표면의 **origin id** 슬롯에 쓴다
    * (기본 "primary" — 앱-전역/상단 툴바 발행부는 그대로 primary). 각 emitter가
@@ -948,11 +936,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   childrenCache: {},
   loadingDirs: {},
   treeCursor: null,
-  peekFile: null,
-  peekLine: null,
   previewPath: noSlots(),
   gitHistory: null,
-  gitHistoryFile: null,
   editorOpenRequest: noSlots(),
   diffRequest: noSlots(),
   viewerRequest: noSlots(),
@@ -1199,15 +1184,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTreeCursor: (path) => set({ treeCursor: path }),
-  setPeekFile: (path, line) => set({ peekFile: path, peekLine: line ?? null }),
   setPreviewPath: (path, surfaceId) =>
     set((s) => ({ previewPath: putSlot(s.previewPath, surfaceId, path) })),
   openGitHistory: (root, commit, surfaceId = "primary", rootIsRepo = true) =>
-    set({ gitHistory: { root, commit, surfaceId, rootIsRepo }, gitHistoryFile: null }),
-  closeGitHistory: () => set({ gitHistory: null, gitHistoryFile: null }),
-  openGitHistoryFile: (root, commit, path) =>
-    set({ gitHistoryFile: { root, commit, path } }),
-  closeGitHistoryFile: () => set({ gitHistoryFile: null }),
+    set({ gitHistory: { root, commit, surfaceId, rootIsRepo } }),
+  closeGitHistory: () => set({ gitHistory: null }),
   // 요청버스 라우팅 — **P5 F1 표면별 슬롯**: 각 발행부가 자기 표면의 **origin id**
   // 슬롯에 쓴다(기본 "primary" — 앱-전역/상단 툴바). 표면-스코프 emitter(부 표면
   // 툴바·양 표면 사이드바)는 자기 `useSurfaceId()`(컴파일-고정)를 넘긴다. 소비부

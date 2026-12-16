@@ -4,6 +4,7 @@ import { errText } from "../utils/error";
 import { useAppStore, type ReviewDiffSpec } from "../state/store";
 import { diffTabId } from "../state/diffPanels";
 import { surfaceDock } from "../state/surfaceRegistry";
+import { closePreview } from "../state/viewerPanels";
 import { commitReviewSeed } from "../state/seedPrompts";
 import { loadAgentOptions, spawnOptionFields } from "../state/agentOptions";
 
@@ -31,20 +32,22 @@ const commitReview = (root: string, commit: string): ReviewDiffSpec => ({
 });
 
 /**
- * Second sidebar: lists the changed files of the commit selected in the Git panel
- * (so a commit with many files scrolls here, not inside an overlay). Navigable with
- * ↑/↓; Enter/click opens the file in the peek-style view. The top file auto-opens
- * so the view is populated immediately. Closes the whole history view via ✕.
+ * Second sidebar: lists the changed files of the commit selected in the Git panel.
+ * Navigable with ↑/↓ (focus stays here); a click / ↑↓ shows the file in the preview
+ * viewer tab of the surface that opened the history. The top file auto-opens so
+ * the tab is populated immediately. ✕ / Esc close the history view (and the
+ * preview of its file).
  */
 export function CommitFilesSidebar() {
   const gitHistory = useAppStore((s) => s.gitHistory);
-  const gitHistoryFile = useAppStore((s) => s.gitHistoryFile);
-  const openGitHistoryFile = useAppStore((s) => s.openGitHistoryFile);
-  const closeGitHistory = useAppStore((s) => s.closeGitHistory);
+  const closeGitHistoryStore = useAppStore((s) => s.closeGitHistory);
   const requestClaudeOpen = useAppStore((s) => s.requestClaudeOpen);
   const requestDiff = useAppStore((s) => s.requestDiff);
+  const requestViewer = useAppStore((s) => s.requestViewer);
 
   const [files, setFiles] = useState<CommitFile[]>([]);
+  // The file this list last opened (highlighted row, ↑/↓ start point).
+  const [activePath, setActivePath] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
   const root = gitHistory?.root ?? "";
@@ -56,6 +59,20 @@ export function CommitFilesSidebar() {
   // panel knew it carries the folder instead — no review from it (N4).
   const canReview = gitHistory?.rootIsRepo !== false;
 
+  /** Show one of this commit's files in the viewer; `focus` hands focus to it. */
+  const openFile = (r: string, c: string, path: string, focus?: boolean) => {
+    setActivePath(path);
+    requestViewer(
+      { sources: [{ kind: "commit", root: r, commit: c, path }], ...(focus ? { focus } : {}) },
+      surfaceId,
+    );
+  };
+  /** Close the history view — and the preview tab if it shows this commit's file
+   * (the overlay used to close with it). A pinned commit-file tab stays. */
+  const closeGitHistory = () => {
+    closePreview(surfaceDock(surfaceId), (s) => s.kind === "commit" && s.root === root && s.commit === commit);
+    closeGitHistoryStore();
+  };
   // Load the commit's changed files; auto-open the top one into the file view, and
   // take focus so ↑/↓ work immediately. Keyed on the `gitHistory` *object* (a fresh
   // one per openGitHistory call) so re-clicking the same commit reloads + reopens.
@@ -69,12 +86,13 @@ export function CommitFilesSidebar() {
     let alive = true;
     setNote("");
     setFiles([]);
+    setActivePath(null);
     listRef.current?.focus();
     invoke<CommitFile[]>("git_commit_files", { cwd: r, hash: c })
       .then((fs) => {
         if (!alive) return;
         setFiles(fs);
-        if (fs.length > 0) openGitHistoryFile(r, c, fs[0].path);
+        if (fs.length > 0) openFile(r, c, fs[0].path);
       })
       .catch((e) => {
         if (alive) {
@@ -85,9 +103,9 @@ export function CommitFilesSidebar() {
     return () => {
       alive = false;
     };
-  }, [gitHistory, openGitHistoryFile]);
-
-  const activePath = gitHistoryFile?.path ?? null;
+    // openFile reads only stable store actions + this history's surface.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gitHistory]);
 
   // ↑/↓ move the selection (and open it); Ctrl+→ hands focus to the file view;
   // Esc closes the whole view.
@@ -97,10 +115,10 @@ export function CommitFilesSidebar() {
       closeGitHistory();
       return;
     }
-    // Ctrl+→ : focus the peek file view (Ctrl+← there returns focus here).
+    // Ctrl+→ : focus the file's viewer tab (Ctrl+← there returns focus here).
     if (e.key === "ArrowRight" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      document.querySelector<HTMLElement>(".commit-file-view")?.focus();
+      if (activePath) openFile(root, commit, activePath, true);
       return;
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -111,7 +129,7 @@ export function CommitFilesSidebar() {
       e.key === "ArrowDown"
         ? Math.min((cur === -1 ? -1 : cur) + 1, files.length - 1)
         : Math.max((cur === -1 ? files.length : cur) - 1, 0);
-    openGitHistoryFile(root, commit, files[next].path);
+    openFile(root, commit, files[next].path);
   };
 
   // Open a fresh review-dedicated Claude session seeded with this commit's
@@ -127,8 +145,7 @@ export function CommitFilesSidebar() {
     // session to its right — genuine side-by-side. The session is placed beside
     // the tab `diffTabId` names — the same function the dock uses to pick the tab
     // it opens or activates (an old layout's commit-diff tab included), so the two
-    // can never disagree. Close the history
-    // overlay so the dockview panels are visible.
+    // can never disagree. Close the history view.
     // 사이드바 자체는 앱-전역 덮개지만, 요청은 이 히스토리를 연 표면(surfaceId)의
     // dock 으로 보낸다 — 리뷰 탭과 세션이 그 표면에 나란히 열린다.
     const review = commitReview(root, commit);
@@ -187,7 +204,7 @@ export function CommitFilesSidebar() {
             className={`commit-file-row${f.path === activePath ? " sel" : ""}`}
             title={f.path}
             onClick={() => {
-              openGitHistoryFile(root, commit, f.path);
+              openFile(root, commit, f.path);
               listRef.current?.focus();
             }}
           >

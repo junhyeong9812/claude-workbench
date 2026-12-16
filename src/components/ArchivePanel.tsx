@@ -5,6 +5,7 @@ import { errText } from "../utils/error";
 import { fmtUnix } from "../utils/time";
 import { useAppStore } from "../state/store";
 import { useSurfaceId } from "../state/surfaceContext";
+import { fileViewerRequest } from "../state/viewerPanels";
 import { SESSION_DRAG_MIME, encodeSessionDrag } from "./sessionDropZone";
 import { EffortSelect, ModelSelect } from "./AgentOptionFields";
 import { MODEL_CHOICES } from "../state/agentOptions";
@@ -18,7 +19,7 @@ import { MODEL_CHOICES } from "../state/agentOptions";
  * Archive browser (관찰 → 아카이브 전환 P3): the sidebar tree of archived
  * sessions, grouped by project, each folder named 날짜-요약슬러그-uuid8. A
  * session's 책(book.html) opens in the system browser (self-contained HTML);
- * its 요약/지식 INDEX open in the in-app peek viewer (markdown).
+ * its 요약/지식 INDEX open in a viewer tab (markdown).
  */
 interface ArchiveHistoryItem {
   book_path: string;
@@ -69,8 +70,10 @@ export function ArchivePanel() {
   const [kindFilter, setKindFilter] = useState("");
   // 과거 버전 목록이 펼쳐진 세션(uuid)들.
   const [versionsOpen, setVersionsOpen] = useState<Set<string>>(new Set());
-  const setPeekFile = useAppStore((s) => s.setPeekFile);
-  const surfaceId = useSurfaceId(); // P5: "이어서"를 이 표면 dock에 연다
+  const requestViewer = useAppStore((s) => s.requestViewer);
+  const surfaceId = useSurfaceId(); // P5: "이어서"·지식·요약을 이 표면 dock에 연다
+  /** 지식 인덱스·세션 요약을 이 표면의 미리보기 탭에 연다. */
+  const view = (path: string) => requestViewer(fileViewerRequest(path), surfaceId);
   const requestSessionResume = useAppStore((s) => s.requestSessionResume);
   const archiveRoot = useAppStore((s) => s.archiveRoot);
   const archiveModel = useAppStore((s) => s.archiveModel);
@@ -272,7 +275,7 @@ export function ArchivePanel() {
                     title="지식 인덱스 보기 (issues/methods/domain)"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setPeekFile(g.index_path!);
+                      view(g.index_path!);
                     }}
                   >
                     지식
@@ -374,7 +377,7 @@ export function ArchivePanel() {
                           className="archive-btn"
                           title={s.summary_path ? "세션 요약 보기" : "요약 없음 (추출 실패/생략)"}
                           disabled={!s.summary_path}
-                          onClick={() => s.summary_path && setPeekFile(s.summary_path)}
+                          onClick={() => s.summary_path && view(s.summary_path)}
                         >
                           요약
                         </button>

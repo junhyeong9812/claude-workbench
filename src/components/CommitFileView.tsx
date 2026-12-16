@@ -32,9 +32,9 @@ function CommitFileDiff({ root, commit, path }: { root: string; commit: string; 
 }
 
 /**
- * Peek-style view of one file in one commit (opened from the commit-files
- * sidebar). Like the change-detail viewer: opens over the main area, closes on
- * Esc/✕. Two modes — the commit's per-file diff (default, the line diff view),
+ * One file in one commit — the content of a viewer tab opened from the
+ * commit-files sidebar. `Esc` → `onEscape` (the tab decides: a preview closes).
+ * Two modes — the commit's per-file diff (default, the line diff view),
  * or the file's full content at that commit ("원본"); a markdown file renders
  * as HTML or raw.
  */
@@ -42,7 +42,7 @@ export function CommitFileView(props: {
   root: string;
   commit: string;
   path: string;
-  onClose: () => void;
+  onEscape: () => void;
 }) {
   const { root, commit, path } = props;
   const [mode, setMode] = useState<Mode>("diff");
@@ -55,7 +55,7 @@ export function CommitFileView(props: {
 
   // NOTE: intentionally does NOT auto-focus — the commit-files sidebar keeps focus
   // so ↑/↓ keep browsing files (this view updates live). Click this view to focus
-  // it (then Esc closes it); while the sidebar holds focus, Esc closes everything.
+  // it (then Esc leaves it); while the sidebar holds focus, Esc closes everything.
 
   // Load the content for the current file ("원본" mode; the diff loads itself).
   useEffect(() => {
@@ -87,7 +87,7 @@ export function CommitFileView(props: {
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          props.onClose();
+          props.onEscape();
           return;
         }
         // Ctrl+← : hand focus back to the commit-files sidebar (Ctrl+→ comes here).
@@ -139,9 +139,6 @@ export function CommitFileView(props: {
             {asHtml ? "txt" : "html"}
           </button>
         )}
-        <span className="commit-file-view-x" title="닫기 (Esc)" onClick={props.onClose}>
-          ✕
-        </span>
       </div>
       {mode === "diff" ? (
         <div className="commit-file-view-diff">

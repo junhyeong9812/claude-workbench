@@ -27,6 +27,7 @@ export function ViewerPanel({ params, api }: IDockviewPanelProps<ViewerParams>) 
   // 팝아웃 창으로 옮겨진 고정 탭은 표면 밖이다(null) — 돌아갈 트리가 없다.
   const surfaceId = useSurfaceIdOrNull();
   const setPreviewPath = useAppStore((s) => s.setPreviewPath);
+  const requestEditorOpen = useAppStore((s) => s.requestEditorOpen);
   const source = params.source;
   const preview = params.preview === true;
   const previewFile = preview && source.kind === "file" ? source.path : null;
@@ -57,18 +58,30 @@ export function ViewerPanel({ params, api }: IDockviewPanelProps<ViewerParams>) 
 
   let body;
   if (source.kind === "commit") {
-    body = <CommitFileView root={source.root} commit={source.commit} path={source.path} onClose={escape} />;
+    body = <CommitFileView root={source.root} commit={source.commit} path={source.path} onEscape={escape} />;
   } else if (source.kind === "dropped") {
     const file = droppedFile(source.key);
     body = file ? (
-      <FilePeekViewer memory={file} onClose={escape} />
+      <FilePeekViewer memory={file} onEscape={escape} onBack={back} />
     ) : (
       <div className="peek-err">
         드롭한 파일 「{source.name}」의 내용은 그 창의 메모리에만 있었습니다 — 다시 끌어다 놓으세요.
       </div>
     );
   } else {
-    body = <FilePeekViewer path={source.path} line={source.line} onClose={escape} />;
+    const path = source.path;
+    body = (
+      <FilePeekViewer
+        path={path}
+        line={source.line}
+        onEscape={escape}
+        onBack={back}
+        onEditor={() => {
+          requestEditorOpen(path, surfaceId ?? undefined);
+          api.close();
+        }}
+      />
+    );
   }
   return (
     <div className="peek-panel" data-viewer-id={api.id}>

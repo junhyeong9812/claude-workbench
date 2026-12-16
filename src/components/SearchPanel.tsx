@@ -10,7 +10,7 @@ type Mode = "files" | "content";
  *    a case-insensitive substring).
  *  - **내용**: literal, case-insensitive grep across file contents.
  * Both honor `.gitignore` (handled in the Rust `search_*` commands). Selecting a
- * result opens it in the file peek viewer (content hits jump to the line).
+ * result opens it in the viewer tab (content hits jump to the line).
  */
 export function SearchPanel({
   root,

@@ -13,6 +13,7 @@
  * 그 칸을 지우는 것뿐이라 패널을 다시 만들지 않는다.
  */
 import type { DroppedFileView } from "../components/droppedFiles";
+import type { SurfaceId } from "./surfaceContext";
 import { basename } from "../utils/path";
 
 /** dock 패널 종류 이름(레이아웃에 직렬화되는 식별자). */
@@ -41,6 +42,24 @@ export interface ViewerRequest {
   pin?: boolean;
   /** 연 뒤 포커스를 뷰어로 옮긴다(Enter·Ctrl+→). 없으면 포커스는 제자리(훑기). */
   focus?: boolean;
+}
+
+/** 디스크 파일 하나를 미리보기 탭에 여는 요청(트리·검색·아카이브). */
+export function fileViewerRequest(path: string, opts: { line?: number; focus?: boolean } = {}): ViewerRequest {
+  return {
+    sources: [{ kind: "file", path, ...(opts.line != null ? { line: opts.line } : {}) }],
+    ...(opts.focus ? { focus: true } : {}),
+  };
+}
+
+/** OS 드롭 — 파일마다 고정 탭. 본문은 메모리에 두고 탭은 그 키만 든다. */
+export function droppedViewerRequest(files: DroppedFileView[]): ViewerRequest {
+  return { sources: files.map(keepDropped), pin: true };
+}
+
+/** 파일을 떨군 자리의 표면 — 부 표면 프레임(`.dual-secondary`) 안이면 그 표면. */
+export function surfaceOfDrop(target: EventTarget | null): SurfaceId {
+  return target instanceof Element && target.closest(".dual-secondary") ? "secondary" : "primary";
 }
 
 export function isViewerParams(params: unknown): params is ViewerParams {
