@@ -154,3 +154,53 @@ describe("loadChangeItems — read by address", () => {
     );
   });
 });
+
+// ---- T04 test worker ----
+
+describe("timelineChanges — a row's change id is its address only", () => {
+  it("the same call keeps its id whatever its texts, position, fragment count or agent are", () => {
+    const a = timelineChanges(SID, [item("t-x", 1, [{ path: "/w/a.ts", old_text: "1", new_text: "2" }])]);
+    const b = timelineChanges(SID, [
+      ITEMS[0],
+      ITEMS[2],
+      {
+        ...item("t-x", 99, [
+          { path: "/w/z.ts", old_text: null, new_text: "other" },
+          { path: "/w/z.ts", old_text: "p", new_text: "q" },
+        ]),
+        title: "renamed",
+        agent: "a9",
+        agent_label: "누군가",
+      },
+    ]);
+    const idsOf = (rows: ReturnType<typeof timelineChanges>) =>
+      rows.filter((r) => r.toolCallId === "t-x").map((r) => r.changeId);
+    expect(idsOf(a)).toEqual([`${SID}:t-x`]);
+    expect(idsOf(b)).toEqual([`${SID}:t-x`, `${SID}:t-x`]);
+  });
+
+  it("row keys are unique for distinct calls (a list key per fragment)", () => {
+    const keys = timelineChanges(SID, ITEMS).map((r) => r.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe("loadChangeItems — the other lookup failures in words", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it("a turn missing from the record is said", async () => {
+    reject("Turn not found in the transcript");
+    await expect(loadChangeItems("/w", { kind: "turn", session: SID, turn: 2 })).rejects.toThrow(
+      "이 턴을 세션 기록에서 찾지 못했습니다",
+    );
+  });
+
+  it("a subagent's record that is gone is said", async () => {
+    reject("Subagent transcript not found");
+    await expect(loadChangeItems("/w", { kind: "item", session: SID, toolCallId: "t", agent: "a9" })).rejects.toThrow(
+      "서브에이전트 기록을 찾을 수 없습니다",
+    );
+  });
+});

@@ -176,3 +176,59 @@ describe("the request lands in the clicking surface's slot", () => {
     expect(buttons()).toHaveLength(0);
   });
 });
+
+// ---- T04 test worker ----
+
+describe("a turn head's entry point — subagents spawned by its own items", () => {
+  it("a turn whose only edits come from a subagent its item spawned gets the button", async () => {
+    // Turn 3 only has a call that spawned an agent (parent = that call); the
+    // agent's edits are not in the turn's own items.
+    const spawnCall = it_("t-spawn", 3, [], 5);
+    const child: SubagentView = { ...AGENT, id: "agent-2", parent: "t-spawn", turn: 3, items: [], loaded: false };
+    await render(
+      <TimelineView
+        items={[READ, spawnCall]}
+        turns={new Map([
+          [1, "q1"],
+          [3, "q3"],
+        ])}
+        answers={new Map()}
+        dates={new Map()}
+        subagents={[child]}
+        selectedId={null}
+        onSelect={() => {}}
+        onReview={() => {}}
+      />,
+    );
+    const heads = buttons()
+      .map((b) => rowOf(b))
+      .filter((r) => r?.classList.contains("timeline-turn-head"))
+      .map((r) => r!.getAttribute("data-turn"));
+    expect(heads).toEqual(["3"]);
+  });
+});
+
+describe("the timeline renders as before where there is no edit", () => {
+  it("a row without an edit is the same with or without a review handler", async () => {
+    const html = () => [...host.querySelectorAll(`[data-tcid="t-read2"]`)].map((e) => e.outerHTML);
+    await render(<Timeline />);
+    const before = html();
+    expect(before).toHaveLength(1);
+    await render(<Timeline onReview={() => {}} />);
+    expect(html()).toEqual(before);
+  });
+
+  it("an edit row only gains the button — the rest of its markup is unchanged", async () => {
+    const strip = (e: Element) => {
+      const c = e.cloneNode(true) as Element;
+      c.querySelectorAll(".timeline-review-btn").forEach((b) => b.remove());
+      return c.outerHTML;
+    };
+    const row = () => host.querySelector(`[data-tcid="t-edit"]`)!;
+    await render(<Timeline />);
+    const before = row().outerHTML;
+    await render(<Timeline onReview={() => {}} />);
+    expect(row().querySelectorAll(".timeline-review-btn")).toHaveLength(1);
+    expect(strip(row())).toBe(before);
+  });
+});

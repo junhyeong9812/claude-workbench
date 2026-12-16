@@ -15,7 +15,8 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import { ReviewPanel, FRAGMENT_NOTE, WRITE_NOTE } from "./ReviewPanel";
-import { REVIEW_KIND, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
+import { REVIEW_KIND, reviewPanelId, type ReviewParams, type ReviewScope } from "../../state/reviewScope";
+import { openDiffPanel } from "../../state/diffPanels";
 import { isEphemeralParams } from "../../state/ephemeralPanels";
 import { useAppStore } from "../../state/store";
 import type { ChangeItem } from "./timelineChanges";
@@ -254,5 +255,88 @@ describe("re-reading, restore and moving windows", () => {
   it("is a lasting tab, not a one-shot one (layout restore keeps it, a window move carries it)", () => {
     expect(isEphemeralParams({ kind: REVIEW_KIND, cwd: "/w", scope: ITEM })).toBe(false);
     expect(isEphemeralParams({ kind: REVIEW_KIND, cwd: "/w", scope: TURN })).toBe(false);
+  });
+});
+
+// ---- T04 test worker: what re-reads a timeline review, counted by backend calls ----
+
+
+/** A panel api whose visibility can be fired by hand, plus the dock that holds it. */
+function dockedApi(scope: ReviewScope) {
+  const listeners = new Set<Listener>();
+  const api = {
+    setActive: vi.fn(),
+    onDidVisibilityChange: (cb: Listener) => {
+      listeners.add(cb);
+      return { dispose: () => listeners.delete(cb) };
+    },
+  };
+  const id = reviewPanelId("/w", scope);
+  const dock = {
+    activeGroup: null,
+    getPanel: (q: string) => (q === id ? { id, api } : undefined),
+    addPanel: vi.fn(),
+  } as unknown as Parameters<typeof openDiffPanel>[0];
+  return {
+    api,
+    visible: (isVisible: boolean) => act(async () => listeners.forEach((cb) => cb({ isVisible }))),
+    askAgain: () => act(async () => openDiffPanel(dock, { title: "diff", cwd: "/w", scope })),
+  };
+}
+
+describe("re-reading — a turn only when asked for again, an item never", () => {
+  it("a turn tab is not re-read by being hidden and shown again", async () => {
+    answer(TURN_ITEMS);
+    const p = dockedApi(TURN);
+    await mount(TURN, p.api);
+    await p.visible(false);
+    await p.visible(true);
+    await flush();
+    expect(lookups()).toHaveLength(1);
+  });
+
+  it("a turn tab asked for again (the turn in progress grows) reads the record again and shows the new edit", async () => {
+    let items = TURN_ITEMS.slice(0, 1);
+    answer(() => items);
+    const p = dockedApi(TURN);
+    await mount(TURN, p.api);
+    expect(rows()).toHaveLength(1);
+    items = TURN_ITEMS;
+    await p.askAgain();
+    await flush();
+    expect(p.api.setActive).toHaveBeenCalledTimes(1);
+    expect(lookups()).toHaveLength(2);
+    expect(rows()).toHaveLength(3);
+  });
+
+  it("an item tab is read once — asked for again or shown again, no new read", async () => {
+    answer([TURN_ITEMS[0]]);
+    const p = dockedApi(ITEM);
+    await mount(ITEM, p.api);
+    await p.askAgain();
+    await p.visible(false);
+    await p.visible(true);
+    await flush();
+    expect(p.api.setActive).toHaveBeenCalledTimes(1);
+    expect(lookups()).toHaveLength(1);
+  });
+});
+
+describe("a turn's failures and left-out records are said", () => {
+  it("a turn no longer in the record is said, with retry", async () => {
+    answer(new Error("Turn not found in the transcript"));
+    await mount(TURN);
+    const alert = host.querySelector("[role=alert]");
+    expect(alert?.textContent).toContain("이 턴을 세션 기록에서 찾지 못했습니다");
+    expect(alert?.querySelector("button")?.textContent).toBe("다시 시도");
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("the left-out count shows even when the turn has no edit of its own to list", async () => {
+    // An empty turn must not read as "nothing changed" alone when records were left out.
+    answer([], 1);
+    await mount(TURN);
+    expect(note()).toContain("서브에이전트 기록 1개");
+    expect(host.querySelector(".diff-review-msg")?.textContent).toContain("변경 없음");
   });
 });
