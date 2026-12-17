@@ -42,7 +42,7 @@ beforeEach(() => {
     if (cmd === "acp_read_file") {
       const p = args.path ?? "";
       if (p.endsWith("big.log")) throw "파일이 너무 큽니다 (5120KB 초과)";
-      if (p.endsWith(".bin")) throw "Cannot read file: stream did not contain valid UTF-8";
+      if (p.endsWith(".bin")) throw "Cannot read file: I/O error"; // what read_to_string's InvalidData becomes (io_message)
       if (p.endsWith(".md")) return `# Title ${p}\n\n${LINES}\n`;
       return `${LINES}\n`;
     }
@@ -223,11 +223,21 @@ describe("a file that cannot be shown says why (무음 유실 금지)", () => {
     expect(host.querySelector(".cm-editor")).toBeNull();
   });
 
+  it("a file that is there but cannot be shown (too large · binary) is not said to be moved or deleted", async () => {
+    for (const path of ["/p/big.log", "/p/x.bin"]) {
+      await render({ kind: "file", path }, { preview: true });
+      const err = host.querySelector(".peek-err")?.textContent ?? "";
+      expect(err).toContain(path);
+      expect(err).not.toContain("지워졌");
+      expect(err).not.toContain("옮겨졌");
+    }
+  });
+
   it("binary (not UTF-8): the tab names the file and the read error", async () => {
     await render({ kind: "file", path: "/p/x.bin" }, { preview: true });
     const err = host.querySelector(".peek-err")?.textContent ?? "";
     expect(err).toContain("/p/x.bin");
-    expect(err).toContain("valid UTF-8");
+    expect(err).toContain("I/O error");
   });
 });
 

@@ -31,7 +31,8 @@ beforeEach(() => {
   invoke.mockReset();
   invoke.mockImplementation(async (cmd: string, args: { path: string }) => {
     if (cmd === "acp_read_file") {
-      if (args.path.endsWith("gone.ts")) throw "Cannot read file: No such file or directory (os error 2)";
+      // the message `acp_read_file` gives for a missing file (commands.rs io_message)
+      if (args.path.endsWith("gone.ts")) throw "Cannot read file: path not found";
       return args.path.endsWith(".md") ? "# Title\n\nbody\n" : "const a = 1;\n";
     }
     return null;
@@ -145,7 +146,7 @@ describe("a tab whose file is gone says so", () => {
     const err = host.querySelector(".peek-err")?.textContent ?? "";
     expect(err).toContain("옮겨졌거나 지워졌을 수 있습니다");
     expect(err).toContain("/p/gone.ts");
-    expect(err).toContain("No such file");
+    expect(err).toContain("path not found");
   });
 
   it("a drop tab whose content is gone (restart) says to drop it again", async () => {

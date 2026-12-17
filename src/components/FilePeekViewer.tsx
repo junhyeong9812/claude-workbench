@@ -24,6 +24,9 @@ import type { DroppedFileView } from "./droppedFiles";
  * 메모리 텍스트/이미지 데이터 URL을 표시한다. 이때 파일 읽기·Ctrl+E(에디터)
  * 는 비활성이다. 완전 읽기 전용.
  */
+/** `acp_read_file` 이 파일이 없을 때 주는 오류의 끝(`commands.rs` 의 `io_message` — NotFound). */
+const NOT_FOUND = "path not found";
+
 /** 소스는 디스크 경로 XOR 메모리 콘텐츠 — 둘 다 없거나 둘 다 있는 호출을
  * 타입에서 차단한다(리뷰 W4). */
 type PeekSource =
@@ -155,10 +158,14 @@ export function FilePeekViewer({
         </span>
       </div>
       {err ? (
-        // 레이아웃이 복원한 고정 탭의 파일이 그사이 옮겨지거나 지워졌을 수 있다 —
-        // 빈 화면이 아니라 어느 파일을 왜 못 읽었는지 말한다.
+        // 빈 화면이 아니라 어느 파일을 왜 못 읽었는지 말한다. 원인은 추측하지 않는다 —
+        // "없다"는 읽기 명령이 그렇게 답했을 때만 말하고(복원한 고정 탭의 파일이 그사이
+        // 옮겨지거나 지워진 경우), 그 밖(크기 상한·이진·권한)은 받은 오류를 그대로 보인다.
         <div className="peek-err">
-          이 파일을 읽을 수 없습니다 — 옮겨졌거나 지워졌을 수 있습니다: {path}
+          {err.includes(NOT_FOUND)
+            ? "이 파일이 없습니다 — 옮겨졌거나 지워졌을 수 있습니다: "
+            : "이 파일을 읽을 수 없습니다: "}
+          {path}
           <br />
           {err}
         </div>
