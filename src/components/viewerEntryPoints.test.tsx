@@ -333,6 +333,32 @@ describe("⑥ commit file (commit-files sidebar)", () => {
     }
   });
 
+  it("opening another commit closes the previous commit's preview — even when the new one has no files or its list fails; a pinned tab stays", async () => {
+    const OLD = "0".repeat(40);
+    for (const answer of [async () => [], async () => Promise.reject("git failed")]) {
+      const closePreview = vi.fn();
+      const closePinned = vi.fn();
+      const old = (preview: boolean, close: () => void) => ({
+        id: preview ? "v-prev" : "v-pin",
+        params: { kind: "viewer", source: { kind: "commit", root: "/r", commit: OLD, path: "x.ts" }, ...(preview ? { preview: true } : {}) },
+        api: { close },
+      });
+      const api = { panels: [old(false, closePinned), old(true, closePreview)], getPanel: () => undefined } as unknown as DockviewApi;
+      registerSurface("primary", api);
+      invoke.mockImplementation(async (cmd: string) => (cmd === "git_commit_files" ? answer() : null));
+      try {
+        useAppStore.setState({ gitHistory: { root: "/r", commit: C, surfaceId: "primary", rootIsRepo: true } });
+        await mount(<CommitFilesSidebar />);
+        expect(closePreview).toHaveBeenCalledTimes(1);
+        expect(closePinned).not.toHaveBeenCalled();
+        expect(slot()).toBeNull();
+      } finally {
+        unregisterSurface("primary", api);
+        await act(async () => root.render(<div />));
+      }
+    }
+  });
+
   it("Esc closes the history and the preview of its file", async () => {
     const close = vi.fn();
     const preview = {

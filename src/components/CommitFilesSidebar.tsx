@@ -89,6 +89,10 @@ export function CommitFilesSidebar() {
       return;
     }
     const { root: r, commit: c } = gitHistory;
+    // 앞 커밋의 파일을 보이던 미리보기는 닫는다 — 새 커밋이 파일 0개이거나 목록 읽기가
+    // 실패하면 그 자리를 채울 것이 없어 앞 커밋의 파일이 이 커밋의 것처럼 남는다. 고정
+    // 탭은 둔다.
+    closePreview(surfaceDock(target()), (s) => s.kind === "commit" && (s.root !== r || s.commit !== c));
     let alive = true;
     setNote("");
     setFiles([]);
