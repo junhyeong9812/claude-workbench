@@ -33,17 +33,11 @@ import { CollapsibleControls, CollapsibleSeg } from "./components/CollapsibleCon
 import { StudyView } from "./components/StudyView";
 import { PopoutWorkbench } from "./components/PopoutWorkbench";
 import { DropZoneWindow } from "./components/DropZoneWindow";
-import {
-  classifyDrops,
-  decodeStrict,
-  DROP_MAX_BYTES,
-  DROP_MAX_FILES,
-  type DroppedFileView,
-} from "./components/droppedFiles";
+import { installWorkareaDrop } from "./components/workareaDrop";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getAllWindows } from "@tauri-apps/api/window";
 import { useAppStore } from "./state/store";
-import { droppedViewerRequest, fileViewerRequest, surfaceOfDrop } from "./state/viewerPanels";
+import { fileViewerRequest } from "./state/viewerPanels";
 import {
   useClaudeStatus,
   attentionUuids,
@@ -53,7 +47,7 @@ import {
 import { initClaudeStatusGlobal } from "./state/claudeStatusGlobal";
 import { initNotify } from "./state/notify";
 import { resolveLayerMode, devLayerMounted, shouldFlipToIntegrated } from "./state/layerRouting";
-import { resolveVisibleDual } from "./state/dualSurface";
+import { resolveVisibleDual, visibleActiveSurface } from "./state/dualSurface";
 import { SurfaceProvider } from "./state/surfaceContext";
 import { surfaceLayout, placementForZone } from "./state/surfaceTree";
 import { SurfaceShell } from "./components/SurfaceShell";
@@ -255,17 +249,14 @@ function AppMain() {
   // 값을 읽어 활성 표면을 반영한다(라우팅 아님 — 요청/새 세션/실행/메모는 항상
   // primary=activeProject로 발행). 활성=secondary이고 우측 표면이 실제 보일 때만 그
   // 프로젝트, 그 외(닫힘/hydration 전/겹침 숨김)엔 primary 폴백(유령 프로젝트 방지).
-  const activeSurfaceProject =
-    activeSurfaceId === "secondary" && visibleDual ? visibleDual : activeProject;
+  const activeSurface = visibleActiveSurface(activeSurfaceId, visibleDual);
+  const activeSurfaceProject = activeSurface === "secondary" ? visibleDual : activeProject;
   // P3'(리뷰): dual 정리 이펙트 **전부 제거**. 멤버십은 이제 store가 정본으로
   // 관리한다 — ① 동일-프로젝트 겹침은 위 렌더 가드가 비파괴적으로 숨기고(트리
   // 멤버십 보존 → P4' alias 전환 안전), ② 닫힌 프로젝트 정리는 closeProject의
   // zustand 갱신 안(마지막 프로젝트 close 포함)과 init() hydration 후 1회
   // 정합화가 담당한다(예전 projects.length>0 이펙트가 마지막 프로젝트 close 시
   // 정리를 건너뛰어 잔존시키던 FD 버그 제거).
-  // 드롭 처리 직렬화 — 연속 드롭이 겹쳐 절반 상태를 만들지 않게.
-  const dropBusyRef = useRef(false);
-
   // ── 프로젝트 탭 → 화면 가장자리 드롭 분할 (멀티프로젝트 P6) ──────────────
   // 프로젝트 탭 드래그(PROJECT_DRAG_MIME)를 작업 영역(.pane-main) 가장자리에
   // 떨구면 그 방향으로 부 표면을 연다. 존 계산은 sessionDropZone의 순수 헬퍼
@@ -363,81 +354,9 @@ function AppMain() {
     };
   }, []);
 
-  // ①전역 네비게이션 가드: OS 파일 드래그가 앱 어디에 떨어져도 웹뷰가 그
-  // 파일로 이동해버리는 기본 동작을 막는다. `Files` 타입에만 개입 — 앱 내부
-  // HTML5 드래그(트리 DnD·탭 정렬·창 분리)는 Files가 없어 무관 (spec §2).
-  // ②작업 영역(.pane-main) 드롭 수집: 내용을 읽어 파일마다 고정 뷰어 탭으로 연다 —
-  // 떨군 자리가 부 표면이면 그 표면의 dock 에. 본문은 메모리에만 둔다(keepDropped —
-  // 탭이 닫히면 놓아주고 이미지 objectURL 도 그때 해제한다).
-  useEffect(() => {
-    const isFileDrag = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
-    const guard = (e: DragEvent) => {
-      if (isFileDrag(e)) e.preventDefault();
-    };
-    const onDrop = (e: DragEvent) => {
-      if (!isFileDrag(e)) return;
-      e.preventDefault();
-      const pane = document.querySelector(".pane-main");
-      if (!pane || !(e.target instanceof Node) || !pane.contains(e.target)) return;
-      const surfaceId = surfaceOfDrop(e.target);
-      const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length === 0) return;
-      if (dropBusyRef.current) {
-        alert("이전 드롭을 처리하는 중입니다 — 잠시 후 다시 시도하세요."); // 무음 폐기 금지 (리뷰 W3)
-        return;
-      }
-      dropBusyRef.current = true;
-      void (async () => {
-        try {
-          const plans = classifyDrops(files.map((f) => ({ name: f.name, size: f.size })));
-          const notes: string[] = [];
-          const loaded: DroppedFileView[] = [];
-          for (let i = 0; i < files.length; i++) {
-            const f = files[i];
-            const kind = plans[i].kind;
-            if (kind === "too-large") {
-              notes.push(`${f.name}: ${DROP_MAX_BYTES / 1024 / 1024}MB 초과 — 건너뜀`);
-              continue;
-            }
-            if (kind === "over-limit") {
-              notes.push(`${f.name}: 한 번에 최대 ${DROP_MAX_FILES}개 — 건너뜀`);
-              continue;
-            }
-            try {
-              if (kind === "image") {
-                // P3: base64 data URL(파일 크기 ×1.33이 상태에 상주 — 최대
-                // 수십 MB) 대신 objectURL — Blob은 브라우저가 관리, 뷰가
-                // 바뀔 때 revoke(아래 effect)로 즉시 해제.
-                loaded.push({ name: f.name, imageUrl: URL.createObjectURL(f) });
-              } else {
-                // 엄격 디코드 — File.text()는 바이너리도 조용히 치환해버린다 (리뷰 W1).
-                const text = decodeStrict(await f.arrayBuffer());
-                if (text == null) {
-                  notes.push(`${f.name}: 텍스트로 표시할 수 없는 파일 — 건너뜀`);
-                  continue;
-                }
-                loaded.push({ name: f.name, text });
-              }
-            } catch {
-              notes.push(`${f.name}: 읽기 실패`);
-            }
-          }
-          if (loaded.length > 0) {
-            useAppStore.getState().requestViewer(droppedViewerRequest(loaded), surfaceId);
-          }
-          if (notes.length > 0) alert(notes.join("\n"));
-        } finally {
-          dropBusyRef.current = false; // 예기치 못한 throw에도 영구 잠금 금지 (리뷰 W3)
-        }
-      })();
-    };
-    window.addEventListener("dragover", guard);
-    window.addEventListener("drop", onDrop);
-    return () => {
-      window.removeEventListener("dragover", guard);
-      window.removeEventListener("drop", onDrop);
-    };
-  }, []);
+  // OS 파일 드롭: 웹뷰가 그 파일로 이동하지 않게 막고, 작업 영역에 떨군 파일은 떨군
+  // 표면의 고정 뷰어 탭으로 연다(workareaDrop).
+  useEffect(() => installWorkareaDrop(), []);
   // 사이드바 뷰(분할 여부 + 탭 3종) — 규칙·검증 파서는 state/sidebarView.ts,
   // 비율은 PanelGroup autoSaveId="sidebar-vert"가 담당한다.
   const [sidebarView, setSidebarView] = useState<SidebarView>(loadSidebarView);
@@ -1308,10 +1227,7 @@ function AppMain() {
           onClose={() => setSearchOpen(false)}
           onOpen={(path, line) => {
             // 검색한 표면(활성 표면)의 미리보기 탭에 연다 — 검색 루트와 같은 표면.
-            requestViewer(
-              fileViewerRequest(path, { line }),
-              activeSurfaceId === "secondary" && visibleDual ? "secondary" : "primary",
-            );
+            requestViewer(fileViewerRequest(path, { line }), activeSurface);
             setSearchOpen(false);
           }}
         />
