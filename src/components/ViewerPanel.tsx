@@ -54,6 +54,8 @@ export function ViewerPanel({ params, api }: IDockviewPanelProps<ViewerParams>) 
   };
   const escape = () => {
     if (preview) api.close();
+    // 닫은 **뒤에** 돌린다 — dockview 가 대신 앞에 내놓는 탭(터미널·Claude·에디터)은
+    // 활성화되며 스스로 포커스를 잡는다(onDidActiveChange). 순서가 바뀌면 그 탭이 이긴다.
     back();
   };
 
