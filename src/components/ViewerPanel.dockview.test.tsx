@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), e
 
 import { ViewerPanel } from "./ViewerPanel";
 import { FolderTree } from "./FolderTree";
+import { CommitFilesSidebar } from "./CommitFilesSidebar";
 import { SurfaceProvider } from "../state/surfaceContext";
 import { useAppStore } from "../state/store";
 import { registerSurface, unregisterSurface } from "../state/surfaceRegistry";
@@ -172,6 +173,35 @@ describe("Esc out of a preview tab — the neighbour tab coming to front does no
       expect(document.activeElement?.className).toBe("commit-files");
     } finally {
       unregisterSurface("primary", api);
+    }
+  });
+});
+
+describe("opening another commit closes the old commit's preview — the tab that comes to front does not keep the focus", () => {
+  it("a commit with no files (or a failed list): the old preview closes, the terminal comes to front, focus is on the commit list", async () => {
+    const OLD = "0".repeat(40);
+    for (const answer of [async () => [], async () => Promise.reject("git failed")]) {
+      invoke.mockImplementation(async (cmd: string) => (cmd === "git_commit_files" ? answer() : new Promise(() => {})));
+      useAppStore.setState({ gitHistory: { root: "/r", commit: OLD, surfaceId: "primary", rootIsRepo: true } });
+      await mount({ kind: "commit", root: "/r", commit: OLD, path: "x.ts" }, <CommitFilesSidebar />);
+      try {
+        // the user picks another commit in the Git panel (focus is in the Git side)
+        const gitPanel = document.createElement("div");
+        gitPanel.tabIndex = 0;
+        document.body.appendChild(gitPanel);
+        gitPanel.focus();
+        await act(async () =>
+          useAppStore.getState().openGitHistory("/r", "1".repeat(40), "primary", true),
+        );
+        await frames(4);
+        expect(api.panels.map((p) => p.id)).toEqual(["term"]);
+        // the sidebar takes the focus for the new commit (so ↑/↓ work at once) — after the close
+        expect(document.activeElement?.className).toBe("commit-files");
+        gitPanel.remove();
+      } finally {
+        unregisterSurface("primary", api);
+        await act(async () => root.render(<div />));
+      }
     }
   });
 });
