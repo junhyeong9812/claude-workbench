@@ -437,9 +437,10 @@ export function MainArea({
 
   // Open files in viewer tabs (tree / search / archive / OS drop / commit files) —
   // in this surface's dock: the preview tab is reused, a pinned tab of the same
-  // address is activated. Same front-layer gate as the diff request (App flips a
-  // dev-front project to integrated for it). Focus moves only when asked (Enter /
-  // Ctrl+→) — browsing with ↑/↓ keeps it in the tree.
+  // address is activated. Only while the integrated layer is in front — with the dev
+  // layer in front DevView opens it in its own dock (the same gate, so exactly one of
+  // the two takes a request; `viewerDock` picks the same dock for the tree). Focus
+  // moves only when asked (Enter / Ctrl+→) — browsing with ↑/↓ keeps it in the tree.
   useEffect(() => {
     if (!integratedIsFront(layerMode)) return;
     const req = viewerRequest[mySurfaceId];

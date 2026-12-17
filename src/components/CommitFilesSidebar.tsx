@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { errText } from "../utils/error";
 import { useAppStore, type ReviewDiffSpec } from "../state/store";
 import { diffTabId } from "../state/diffPanels";
-import { surfaceDock } from "../state/surfaceRegistry";
+import { surfaceDock, viewerDock } from "../state/surfaceRegistry";
 import { closePreview } from "../state/viewerPanels";
 import { commitReviewSeed } from "../state/seedPrompts";
 import { loadAgentOptions, spawnOptionFields } from "../state/agentOptions";
@@ -76,7 +76,7 @@ export function CommitFilesSidebar() {
   /** Close the history view — and the preview tab if it shows this commit's file
    * (the overlay used to close with it). A pinned commit-file tab stays. */
   const closeGitHistory = () => {
-    closePreview(surfaceDock(target()), (s) => s.kind === "commit" && s.root === root && s.commit === commit);
+    closePreview(viewerDock(target()), (s) => s.kind === "commit" && s.root === root && s.commit === commit);
     closeGitHistoryStore();
   };
   // Load the commit's changed files; auto-open the top one into the file view, and
@@ -92,7 +92,7 @@ export function CommitFilesSidebar() {
     // 앞 커밋의 파일을 보이던 미리보기는 닫는다 — 새 커밋이 파일 0개이거나 목록 읽기가
     // 실패하면 그 자리를 채울 것이 없어 앞 커밋의 파일이 이 커밋의 것처럼 남는다. 고정
     // 탭은 둔다.
-    closePreview(surfaceDock(target()), (s) => s.kind === "commit" && (s.root !== r || s.commit !== c));
+    closePreview(viewerDock(target()), (s) => s.kind === "commit" && (s.root !== r || s.commit !== c));
     let alive = true;
     setNote("");
     setFiles([]);

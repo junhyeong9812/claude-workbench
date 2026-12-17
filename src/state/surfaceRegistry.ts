@@ -1,4 +1,7 @@
 import type { DockviewApi } from "dockview-react";
+import type { SurfaceId } from "./surfaceContext";
+import { useAppStore } from "./store";
+import { devIsFront, resolveLayerMode } from "./layerRouting";
 
 /**
  * 창 내 dock surface 레지스트리 (project-dual-surface 리뷰 D3·D4).
@@ -24,6 +27,35 @@ export function unregisterSurface(key: string, api?: DockviewApi): void {
  * 닿을지 알아야 하는 쪽(🤖 리뷰의 referencePanelId)이 쓴다. */
 export function surfaceDock(key: string): DockviewApi | null {
   return apis.get(key) ?? null;
+}
+
+/**
+ * 개발 레이어(주 표면 전용 — `DevView`)의 dock. 위의 표면 목록과 따로 둔다 — 세션 중복
+ * 조회·닫기 소유 판정(`findSessionPanel`·`findPanelById`)은 지금처럼 표면의 dock 만 본다.
+ */
+let devDock: DockviewApi | null = null;
+
+export function registerDevDock(api: DockviewApi): void {
+  devDock = api;
+}
+
+/** `api` 가 지금 등록본일 때만 지운다(`unregisterSurface` 와 같은 이유). */
+export function unregisterDevDock(api: DockviewApi): void {
+  if (devDock === api) devDock = null;
+}
+
+/**
+ * 이 표면에서 지금 뷰어 탭이 열리는 dock — 주 표면이고 그 프로젝트가 개발 모드(개발
+ * 레이어가 앞)면 개발 dock, 아니면 그 표면의 dock. 미리보기를 읽고 닫는 쪽(트리·커밋 파일
+ * 목록)이 dock 을 고르는 한 곳이고, 뷰어 요청을 소비하는 쪽(MainArea·DevView)이 각자
+ * 거는 레이어 조건(`integratedIsFront`·`devIsFront`)과 같은 규칙이다.
+ */
+export function viewerDock(surfaceId: SurfaceId): DockviewApi | null {
+  if (surfaceId === "primary") {
+    const s = useAppStore.getState();
+    if (devIsFront(resolveLayerMode(s.projectModes, s.activeProject))) return devDock;
+  }
+  return surfaceDock(surfaceId);
 }
 
 /** uuid 세션을 소유한 패널을 전 surface에서 찾는다 (없으면 null).

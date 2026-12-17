@@ -1,12 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
-import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from "dockview-react";
+import {
+  DockviewDefaultTab,
+  DockviewReact,
+  type DockviewApi,
+  type DockviewReadyEvent,
+  type IDockviewPanelHeaderProps,
+} from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import { invoke } from "@tauri-apps/api/core";
 import { ClaudeTermPanel } from "./ClaudeTermPanel";
 import { TerminalPanel } from "./TerminalPanel";
 import { StudyFileView } from "./StudyFileView";
+import { ViewerPanel, ViewerTab } from "./ViewerPanel";
 import { useAppStore } from "../state/store";
+import { SurfaceProvider } from "../state/surfaceContext";
+import { registerDevDock, unregisterDevDock } from "../state/surfaceRegistry";
+import { VIEWER_KIND, focusViewer, forgetDropped, openViewer } from "../state/viewerPanels";
 import { fileReviewSeed } from "../state/seedPrompts";
 import { loadAgentOptions, spawnOptionFields } from "../state/agentOptions";
 import {
@@ -16,8 +26,12 @@ import {
   nextDevReviewAction,
 } from "../state/layerRouting";
 
-// 개발 세션 + (트리 "여기서 터미널 열기"로 열리는) 일반 터미널 탭.
-const components = { claudeterm: ClaudeTermPanel, terminal: TerminalPanel };
+// 개발 세션 + (트리 "여기서 터미널 열기"로 열리는) 일반 터미널 탭 + 파일 뷰어 탭.
+const components = { claudeterm: ClaudeTermPanel, terminal: TerminalPanel, [VIEWER_KIND]: ViewerPanel };
+/** 뷰어 탭만 자기 머리(미리보기 기울임·더블클릭 고정)를 쓴다 — 개발 세션 탭은 기본 머리. */
+function DevTab(props: IDockviewPanelHeaderProps) {
+  return props.params.kind === VIEWER_KIND ? <ViewerTab {...props} /> : <DockviewDefaultTab {...props} />;
+}
 const basename = (p: string) => p.split("/").pop() ?? p;
 
 /**
@@ -55,6 +69,8 @@ export function DevView({ project }: { project: string }) {
   const focusMainRequest = useAppStore((s) => s.focusMainRequest);
   // 트리 "여기서 터미널 열기" — 개발 레이어가 앞이면 이 dock이 소비한다.
   const terminalOpenRequest = useAppStore((s) => s.terminalOpenRequest);
+  // 파일 뷰어 요청(트리·검색·아카이브·드롭·커밋 파일) — 개발 레이어가 앞이면 이 dock 이 연다.
+  const viewerRequest = useAppStore((s) => s.viewerRequest);
 
   // Open tabs, MRU-first; in-memory per mount (the durable continuity is the
   // dev session itself, whose uuid persists).
@@ -190,6 +206,34 @@ export function DevView({ project }: { project: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalOpenRequest, layerMode, dockReady]);
 
+  // 파일 뷰어 탭: 개발 레이어가 앞일 때만 이 dock 에 연다(뒤면 요청을 그대로 두어 통합
+  // 레이어의 MainArea 가 소비한다 — MainArea 와 같은 레이어 규칙이라 둘 중 하나만 소비한다).
+  // 규칙(미리보기 재사용·고정 탭·같은 주소)은 MainArea 와 같은 openViewer.
+  const viewerSeqRef = useRef(0);
+  useEffect(() => {
+    if (!devIsFront(layerMode)) return;
+    const req = viewerRequest.primary; // dev=primary 전용
+    if (!req) return;
+    const api = apiRef.current;
+    if (!api) return; // dock 준비 전 — 요청 보존
+    useAppStore.getState().requestViewer(null);
+    const id = openViewer(api, req, () => `viewer-d-${Date.now()}-${++viewerSeqRef.current}`);
+    if (id && req.focus) focusViewer(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewerRequest, layerMode, dockReady]);
+
+  // 개발 dock 은 레이아웃을 저장하지 않는다(프로젝트마다 다시 마운트되며 개발 세션만 다시
+  // 연다) — 그래서 뷰어 탭도 복원되지 않고, 떠날 때 드롭 탭의 본문을 놓아준다.
+  useEffect(
+    () => () => {
+      const api = apiRef.current;
+      if (!api) return;
+      unregisterDevDock(api);
+      for (const p of api.panels) forgetDropped(p.params);
+    },
+    [],
+  );
+
   // Embedded dev session dock (StudySession 선례): seed once with the project's
   // persisted dev-session uuid so it resumes across restarts; a re-entry within
   // a run re-attaches to the still-live PTY. If a devReview is already pending
@@ -198,6 +242,7 @@ export function DevView({ project }: { project: string }) {
   const onReady = (event: DockviewReadyEvent) => {
     const api = event.api;
     apiRef.current = api;
+    registerDevDock(api); // 트리·커밋 파일 목록이 이 dock 의 미리보기를 읽고 닫는다(viewerDock)
     setDockReady((n) => n + 1);
     if (api.panels.length === 0) {
       // CAS: grab our project's head devReview (if any) to seed the fresh session
@@ -212,6 +257,7 @@ export function DevView({ project }: { project: string }) {
     // 폴더 터미널 탭은 단일 소유라 자기 PTY만 닫는다 — claude_close에 터미널 id를
     // 넘기지 않도록 kind로 갈라 둔다.
     api.onDidRemovePanel((panel) => {
+      forgetDropped(panel.params); // 닫힌 드롭 탭의 본문을 놓아준다(MainArea 와 같다)
       const p = panel.params as { kind?: string; sessionId?: number } | undefined;
       if (typeof p?.sessionId !== "number") return;
       if (p.kind === "terminal") {
@@ -312,11 +358,15 @@ export function DevView({ project }: { project: string }) {
       </Panel>
       <PanelResizeHandle className="resize-handle" />
       <Panel defaultSize={45} minSize={20} className="dev-col">
-        <DockviewReact
-          className={`dockview-theme-${theme === "light" ? "light" : "dark"} dev-session-dock`}
-          components={components}
-          onReady={onReady}
-        />
+        {/* 뷰어 탭이 주 표면의 것으로 동작하게(트리로 돌아가기·미리보기 행 칠하기·Ctrl+E). */}
+        <SurfaceProvider surfaceId="primary" project={project}>
+          <DockviewReact
+            className={`dockview-theme-${theme === "light" ? "light" : "dark"} dev-session-dock`}
+            components={components}
+            defaultTabComponent={DevTab}
+            onReady={onReady}
+          />
+        </SurfaceProvider>
       </Panel>
     </PanelGroup>
   );

@@ -4,8 +4,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { errText } from "../utils/error";
 import { useAppStore } from "../state/store";
 import { useSurfaceProject, useSurfaceId } from "../state/surfaceContext";
-import { surfaceDock } from "../state/surfaceRegistry";
-import { resolveLayerMode } from "../state/layerRouting";
+import { viewerDock } from "../state/surfaceRegistry";
 import { closePreview, fileViewerRequest, previewFollowing, type ViewerSource } from "../state/viewerPanels";
 import { expandedSetOf } from "../state/treeSelectors";
 import type { DirEntry } from "../types";
@@ -256,13 +255,11 @@ export function FolderTree() {
   const isFile = (path: string) => (s: ViewerSource) => s.kind === "file" && s.path === path;
 
   // Move the cursor to a node; while this surface's preview tab is on screen,
-  // follow it onto files (so ↑/↓ reads through the tree) — focus stays here. Not
-  // while the dev layer covers the dock: following would flip the layer.
+  // follow it onto files (so ↑/↓ reads through the tree) — focus stays here. The
+  // preview is the one in the dock viewer tabs open in now (the dev layer's in dev mode).
   const moveTo = (node: DirEntry) => {
     setTreeCursor(node.path);
-    const s = useAppStore.getState();
-    const front = surfaceId === "secondary" || resolveLayerMode(s.projectModes, s.activeProject) === "integrated";
-    if (!node.is_dir && front && previewFollowing(surfaceDock(surfaceId))) view(node.path);
+    if (!node.is_dir && previewFollowing(viewerDock(surfaceId))) view(node.path);
     requestAnimationFrame(() => {
       document
         .querySelector(`[data-tree-path="${CSS.escape(node.path)}"]`)
@@ -282,7 +279,7 @@ export function FolderTree() {
       if (cur && !cur.is_dir) {
         e.preventDefault();
         requestEditorOpen(cur.path, surfaceId);
-        closePreview(surfaceDock(surfaceId), isFile(cur.path));
+        closePreview(viewerDock(surfaceId), isFile(cur.path));
       }
       return;
     }
@@ -335,7 +332,7 @@ export function FolderTree() {
         // tab dockview brings to front in its place (terminal · Claude · editor)
         // focuses itself as it becomes active — take the focus back, after the close.
         e.preventDefault();
-        closePreview(surfaceDock(surfaceId), (src) => src.kind === "file");
+        closePreview(viewerDock(surfaceId), (src) => src.kind === "file");
         document.getElementById(treeId)?.focus();
         break;
     }

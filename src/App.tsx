@@ -494,8 +494,8 @@ function AppMain() {
   // layerMode change). A request for a different project stays pending for its own
   // consumer. devReview is a SESSION-ROW request and is intentionally NOT flipped
   // (DevView consumes it whether front or hidden — layerRouting docstring).
+  // (뷰어 요청은 넘기지 않는다 — 개발 레이어가 앞이면 DevView 가 자기 dock 에 뷰어 탭을 연다.)
   const diffRequest = useAppStore((s) => s.diffRequest);
-  const viewerRequest = useAppStore((s) => s.viewerRequest);
   const claudeOpenRequest = useAppStore((s) => s.claudeOpenRequest);
   const runRequest = useAppStore((s) => s.runRequest);
   useEffect(() => {
@@ -504,12 +504,9 @@ function AppMain() {
     // P5 F1: 자동-flip은 **주 표면(primary)** 슬롯만 본다 — dev 레이어는 주 표면
     // 전용이고 부 표면은 integrated 고정이라 flip 대상이 아니다.
     if (shouldFlipToIntegrated(layerMode, diffRequest.primary?.cwd, activeProject)) return flip();
-    // 뷰어 요청은 이 표면(=활성 프로젝트)의 파일이다 — 덮개가 개발 레이어 위에도 떴듯이
-    // 탭이 보이도록 통합으로 넘긴다.
-    if (viewerRequest.primary && layerMode === "dev") return flip();
     if (shouldFlipToIntegrated(layerMode, claudeOpenRequest.primary?.project, activeProject)) return flip();
     if (shouldFlipToIntegrated(layerMode, runRequest.primary?.project, activeProject)) return flip();
-  }, [diffRequest, viewerRequest, claudeOpenRequest, runRequest, layerMode, activeProject]);
+  }, [diffRequest, claudeOpenRequest, runRequest, layerMode, activeProject]);
 
   useEffect(() => {
     void init();

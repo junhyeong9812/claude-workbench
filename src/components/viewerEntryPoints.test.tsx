@@ -20,7 +20,7 @@ import { ArchivePanel } from "./ArchivePanel";
 import { CommitFilesSidebar } from "./CommitFilesSidebar";
 import { SurfaceProvider, type SurfaceId } from "../state/surfaceContext";
 import { useAppStore } from "../state/store";
-import { registerSurface, unregisterSurface } from "../state/surfaceRegistry";
+import { registerDevDock, registerSurface, unregisterDevDock, unregisterSurface } from "../state/surfaceRegistry";
 import {
   droppedFile,
   droppedViewerRequest,
@@ -181,16 +181,33 @@ describe("② tree ↑/↓ follows the preview — focus stays on the tree", () 
     }
   });
 
-  it("while the dev layer covers the dock, ↑/↓ does not follow (it would flip the layer)", async () => {
-    const dock = previewDock("primary", `${P}/a.ts`);
+  it("in dev mode ↑/↓ follow the dev layer's preview (where viewer tabs open then), not the integrated dock's", async () => {
+    const integrated = previewDock("primary", `${P}/a.ts`);
+    const devClose = vi.fn();
+    const devPreview = {
+      id: "viewer-d-1",
+      params: { kind: "viewer", source: { kind: "file", path: `${P}/a.ts` }, preview: true },
+      group: {} as { activePanel?: unknown },
+      api: { close: devClose },
+    };
+    devPreview.group.activePanel = devPreview;
+    const dev = { panels: [devPreview], getPanel: () => undefined } as unknown as DockviewApi;
     try {
       useAppStore.setState({ projectModes: { [P]: "dev" } });
       await mount(<FolderTree />);
+      const tree = document.getElementById("folder-tree")!;
       useAppStore.setState({ treeCursor: `${P}/a.ts` });
-      await key(document.getElementById("folder-tree")!, { key: "ArrowDown" });
+      await key(tree, { key: "ArrowDown" }); // the dev layer has no preview yet
       expect(slot()).toBeNull();
+      registerDevDock(dev);
+      await key(tree, { key: "ArrowDown" });
+      expect(slot()).toEqual({ sources: [{ kind: "file", path: `${P}/c.ts` }] });
+      await key(tree, { key: "Escape" });
+      expect(devClose).toHaveBeenCalledTimes(1);
+      expect(integrated.close).not.toHaveBeenCalled();
     } finally {
-      dock.done();
+      unregisterDevDock(dev);
+      integrated.done();
     }
   });
 
