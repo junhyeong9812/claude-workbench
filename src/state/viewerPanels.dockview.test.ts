@@ -12,6 +12,8 @@ import { createDockview, type DockviewApi, type IDockviewPanel } from "dockview-
 import {
   forgetDropped,
   droppedFile,
+  droppedViewerRequest,
+  fileViewerRequest,
   droppedPresent,
   focusViewer,
   keepDropped,
@@ -26,6 +28,8 @@ import {
 } from "./viewerPanels";
 import { closeEphemeralPanels, closeIfEphemeralPanel } from "./ephemeralPanels";
 import { panelSpecOf } from "./windowTransfer";
+import { useAppStore } from "./store";
+import { addSurface, emptyTree } from "./surfaceTree";
 
 beforeAll(() => {
   // jsdom has no ResizeObserver; dockview only uses it to follow its host's size.
@@ -334,5 +338,59 @@ describe("focus — Enter / Ctrl+→ hand focus to the opened tab", () => {
     expect(document.activeElement).toBe(body);
     root.remove();
     other.remove();
+  });
+});
+
+describe("a dropped file is not pushed out of its request slot before it opens", () => {
+  const dropOf = (name: string) => droppedViewerRequest([{ name, text: `body of ${name}` }]);
+  const bodyOf = (p: IDockviewPanel) => {
+    const src = params(p).source;
+    return src.kind === "dropped" ? droppedFile(src.key)?.text : undefined;
+  };
+
+  it("a tree click that lands before the drop is opened: both open — the drop as a pinned tab, the file in the preview", () => {
+    useAppStore.setState({ viewerRequest: { primary: null, secondary: null } });
+    useAppStore.getState().requestViewer(dropOf("d.txt"), "primary");
+    useAppStore.getState().requestViewer(fileViewerRequest("/p/a.ts", { focus: true }), "primary");
+    const req = useAppStore.getState().viewerRequest.primary!;
+    expect(req.focus).toBe(true); // the newer request's own options stay
+    const api = realDock();
+    open(api, req);
+    const drop = viewers(api).find((p) => params(p).source.kind === "dropped")!;
+    expect(params(drop).preview).toBeUndefined();
+    expect(bodyOf(drop)).toBe("body of d.txt");
+    expect(previews(api).map((p) => params(p).source)).toEqual([file("/p/a.ts")]);
+  });
+
+  it("two drops before either opens: both stay", () => {
+    useAppStore.setState({ viewerRequest: { primary: null, secondary: null } });
+    useAppStore.getState().requestViewer(dropOf("1.txt"), "secondary");
+    useAppStore.getState().requestViewer(dropOf("2.txt"), "secondary");
+    const api = realDock();
+    open(api, useAppStore.getState().viewerRequest.secondary!);
+    expect(viewers(api).map(bodyOf)).toEqual(["body of 1.txt", "body of 2.txt"]);
+  });
+
+  it("taking the request (null) is not pushing it out — nothing is carried after it", () => {
+    useAppStore.setState({ viewerRequest: { primary: null, secondary: null } });
+    useAppStore.getState().requestViewer(dropOf("d.txt"), "primary");
+    useAppStore.getState().requestViewer(null, "primary");
+    useAppStore.getState().requestViewer(fileViewerRequest("/p/a.ts"), "primary");
+    expect(useAppStore.getState().viewerRequest.primary).toEqual(fileViewerRequest("/p/a.ts"));
+  });
+
+  it("the secondary surface closing before its drop opened hands the drop to the primary surface", () => {
+    useAppStore.setState({
+      surfaceTree: addSurface(emptyTree(), "/q"),
+      dualProject: "/q",
+      viewerRequest: { primary: null, secondary: null },
+    });
+    useAppStore.getState().requestViewer(dropOf("d.txt"), "secondary");
+    useAppStore.getState().setDualProject(null);
+    const { primary, secondary } = useAppStore.getState().viewerRequest;
+    expect(secondary).toBeNull();
+    const api = realDock();
+    open(api, primary!);
+    expect(viewers(api).map(bodyOf)).toEqual(["body of d.txt"]);
   });
 });

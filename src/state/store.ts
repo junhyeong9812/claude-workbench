@@ -18,7 +18,7 @@ import {
 import { resolveVisibleDual } from "./dualSurface";
 import { resolveLayerMode } from "./layerRouting";
 import { reviewPanelId, type ReviewScope } from "./reviewScope";
-import type { ViewerRequest } from "./viewerPanels";
+import { carryDropped, type ViewerRequest } from "./viewerPanels";
 import { basename } from "../utils/path";
 
 /** Clamp a font size to the allowed range (also normalizes NaN). */
@@ -65,7 +65,8 @@ function clearSecondarySlots(s: {
   return {
     editorOpenRequest: { ...s.editorOpenRequest, secondary: null },
     diffRequest: { ...s.diffRequest, secondary: null },
-    viewerRequest: { ...s.viewerRequest, secondary: null },
+    // 부 표면에 떨군 파일이 아직 탭이 되지 못했으면 주 표면이 넘겨받는다(carryDropped).
+    viewerRequest: { primary: carryDropped(s.viewerRequest.secondary, s.viewerRequest.primary), secondary: null },
     claudeOpenRequest: { ...s.claudeOpenRequest, secondary: null },
     codexOpenRequest: { ...s.codexOpenRequest, secondary: null },
     runRequest: { ...s.runRequest, secondary: null },
@@ -1200,8 +1201,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ editorOpenRequest: putSlot(s.editorOpenRequest, surfaceId, path === null ? null : { path }) })),
   requestDiff: (spec, surfaceId = "primary") =>
     set((s) => ({ diffRequest: putSlot(s.diffRequest, surfaceId, spec) })),
+  // 소비(null)가 아니라 덮어쓰기면, 아직 열리지 않은 드롭 파일을 새 요청에 얹는다(carryDropped).
   requestViewer: (req, surfaceId = "primary") =>
-    set((s) => ({ viewerRequest: putSlot(s.viewerRequest, surfaceId, req) })),
+    set((s) => ({
+      viewerRequest: putSlot(s.viewerRequest, surfaceId, req && carryDropped(s.viewerRequest[surfaceId], req)),
+    })),
   requestClaudeOpen: (req, surfaceId = "primary") =>
     set((s) => ({ claudeOpenRequest: putSlot(s.claudeOpenRequest, surfaceId, req) })),
   requestCodexOpen: (req, surfaceId = "primary") =>

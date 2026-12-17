@@ -142,8 +142,22 @@ export function findPreview(dock: ViewerDock): ViewerTabPanel | undefined {
  */
 export function openViewer(dock: ViewerDock, req: ViewerRequest, newId: () => string): string | null {
   let last: string | null = null;
-  for (const source of req.sources) last = openOne(dock, source, req.pin === true, newId);
+  // 드롭 탭은 늘 고정 탭이다 — 다른 요청에 얹혀 온 드롭({@link carryDropped})도.
+  for (const source of req.sources) last = openOne(dock, source, req.pin === true || source.kind === "dropped", newId);
   return last;
+}
+
+/**
+ * 슬롯에서 아직 열리지 않은 요청 `pending` 이 `next` 로 덮일 때(또는 표면이 닫혀 버려질
+ * 때 — `next` 는 넘겨받을 슬롯의 값) 그 드롭 파일을 `next` 앞에 얹는다. 드롭 본문은 이
+ * 창의 메모리에만 있어 다시 열 길이 없으므로, 밀려나면 탭 없이 사라지고 본문(이미지
+ * objectURL 포함)은 메모리에 남는다. 다른 출처(파일·커밋 파일)는 다시 고르면 되므로 덮인다.
+ */
+export function carryDropped(pending: ViewerRequest | null, next: ViewerRequest | null): ViewerRequest | null {
+  const drops = pending?.sources.filter((s) => s.kind === "dropped") ?? [];
+  if (drops.length === 0) return next;
+  if (!next) return { sources: drops, pin: true };
+  return { ...next, sources: [...drops, ...next.sources] };
 }
 
 function openOne(dock: ViewerDock, source: ViewerSource, pin: boolean, newId: () => string): string {
