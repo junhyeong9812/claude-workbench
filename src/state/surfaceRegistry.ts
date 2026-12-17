@@ -58,6 +58,17 @@ export function viewerDock(surfaceId: SurfaceId): DockviewApi | null {
   return surfaceDock(surfaceId);
 }
 
+/**
+ * 이 표면에서 뷰어 탭이 있을 수 있는 dock 전부 — 앞 레이어든 가려진 레이어든(주 표면이면
+ * 통합 dock + 개발 dock). 모드를 바꾸기 전에 연 미리보기가 가려진 쪽에 남아 있을 수 있어,
+ * 그것까지 정리해야 하는 쪽(커밋 파일 목록의 미리보기 닫기)이 쓴다. 새로 여는 dock 은
+ * {@link viewerDock} 하나다.
+ */
+export function viewerDocks(surfaceId: SurfaceId): DockviewApi[] {
+  const docks = [surfaceDock(surfaceId), surfaceId === "primary" ? devDock : null];
+  return docks.filter((d, i): d is DockviewApi => d != null && docks.indexOf(d) === i);
+}
+
 /** uuid 세션을 소유한 패널을 전 surface에서 찾는다 (없으면 null).
  * dispose 직후의 stale api가 남아 있을 수 있어 조회는 방어적으로. */
 export function findSessionPanel(uuid: string) {

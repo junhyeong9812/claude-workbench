@@ -376,6 +376,49 @@ describe("⑥ commit file (commit-files sidebar)", () => {
     }
   });
 
+  it("the commit previews of the hidden layer's dock are cleaned up too — opening another commit and closing the history reach both layers", async () => {
+    const OLD = "0".repeat(40);
+    const dockWith = (commit: string) => {
+      const close = vi.fn();
+      const preview = {
+        id: `v-${commit}`,
+        params: { kind: "viewer", source: { kind: "commit", root: "/r", commit, path: "x.ts" }, preview: true },
+        api: { close },
+      };
+      return { close, api: { panels: [preview], getPanel: () => undefined } as unknown as DockviewApi };
+    };
+    for (const mode of ["dev", "integrated"] as const) {
+      // the old commit's preview in both layers' docks (opened before a mode switch)
+      const integrated = dockWith(OLD);
+      const dev = dockWith(OLD);
+      registerSurface("primary", integrated.api);
+      registerDevDock(dev.api);
+      try {
+        useAppStore.setState({
+          projectModes: mode === "dev" ? { [P]: "dev" } : {},
+          gitHistory: { root: "/r", commit: C, surfaceId: "primary", rootIsRepo: true },
+        });
+        invoke.mockImplementation(async (cmd: string) => (cmd === "git_commit_files" ? [] : null));
+        await mount(<CommitFilesSidebar />);
+        expect([integrated.close.mock.calls.length, dev.close.mock.calls.length]).toEqual([1, 1]);
+
+        // closing the history closes this commit's preview in both docks
+        const integratedNow = dockWith(C);
+        const devNow = dockWith(C);
+        registerSurface("primary", integratedNow.api);
+        registerDevDock(devNow.api);
+        await key(host.querySelector<HTMLElement>(".commit-files")!, { key: "Escape" });
+        expect([integratedNow.close.mock.calls.length, devNow.close.mock.calls.length]).toEqual([1, 1]);
+        unregisterSurface("primary", integratedNow.api);
+        unregisterDevDock(devNow.api);
+      } finally {
+        unregisterSurface("primary", integrated.api);
+        unregisterDevDock(dev.api);
+        await act(async () => root.render(<div />));
+      }
+    }
+  });
+
   it("Esc closes the history and the preview of its file", async () => {
     const close = vi.fn();
     const preview = {
