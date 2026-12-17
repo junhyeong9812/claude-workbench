@@ -18,7 +18,8 @@ import { CommitFileView } from "./CommitFileView";
  * - `Esc` — 미리보기 탭은 닫고 이전 자리(트리 / 커밋 파일 목록)로 포커스를 돌린다.
  *   고정 탭은 닫지 않고 포커스만 돌린다(고정은 "남겨 둔다"는 뜻이다).
  * - `Ctrl+←` — 닫지 않고 포커스만 이전 자리로.
- * - `Ctrl+E` — 그 파일을 에디터 탭으로 열고 이 탭은 닫는다(덮개 때와 같다).
+ * - `Ctrl+E` — 그 파일을 에디터 탭으로 열고 이 탭은 닫는다(덮개 때와 같다). 팝아웃 창의
+ *   탭(표면 밖)에는 없다 — 그 창에는 에디터 요청을 받는 곳이 없다.
  *
  * 숨은 탭은 dockview 의 기본 렌더 방식(`onlyWhenVisible`)대로 언마운트된다 — 본문을
  * 들고 있지 않고, 다시 보일 때 다시 읽는다.
@@ -70,16 +71,21 @@ export function ViewerPanel({ params, api }: IDockviewPanelProps<ViewerParams>) 
     );
   } else {
     const path = source.path;
+    // 표면 밖(팝아웃 창)에는 에디터 요청을 받을 곳이 없다 — Ctrl+E 를 끈다(키와 힌트).
     body = (
       <FilePeekViewer
         path={path}
         line={source.line}
         onEscape={escape}
         onBack={back}
-        onEditor={() => {
-          requestEditorOpen(path, surfaceId ?? undefined);
-          api.close();
-        }}
+        onEditor={
+          surfaceId
+            ? () => {
+                requestEditorOpen(path, surfaceId);
+                api.close();
+              }
+            : undefined
+        }
       />
     );
   }

@@ -242,14 +242,19 @@ describe("a file that cannot be shown says why (무음 유실 금지)", () => {
 });
 
 describe("a pinned tab moved out to another window (no surface)", () => {
-  it("Esc keeps it and does not throw; Ctrl+E opens the editor in the main window's primary surface", async () => {
+  it("Esc keeps it and does not throw", async () => {
     const api = await render({ kind: "file", path: "/p/a.ts" }, { surfaceId: null });
     peek().focus();
     await press(peek(), { key: "Escape" });
     expect(api.close).not.toHaveBeenCalled();
+  });
+
+  it("has no Ctrl+E — no editor in that window takes the request — and its hint does not offer it", async () => {
+    const api = await render({ kind: "file", path: "/p/a.ts" }, { surfaceId: null });
+    expect(host.querySelector(".peek-hint")?.textContent).not.toContain("Ctrl+E");
     await press(peek(), { key: "e", ctrlKey: true });
-    expect(useAppStore.getState().editorOpenRequest.primary).toEqual({ path: "/p/a.ts" });
-    expect(api.close).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().editorOpenRequest).toEqual({ primary: null, secondary: null });
+    expect(api.close).not.toHaveBeenCalled();
   });
 });
 
