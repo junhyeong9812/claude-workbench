@@ -184,14 +184,15 @@ export function pinViewer(panelApi: { updateParameters(params: Record<string, un
 }
 
 /**
- * 트리의 ↑↓ 가 미리보기를 따라 옮겨야 하나 — 미리보기 탭이 있고, 그 그룹에 지금 보이는
- * 탭이 뷰어일 때(미리보기 자신이거나, 훑다 지나간 고정 탭). 다른 탭(터미널 등)을 앞에
- * 두었으면 따라가지 않는다 — 덮개가 닫혀 있을 때와 같다.
+ * 트리의 ↑↓ 가 미리보기를 따라 옮겨야 하나 — 미리보기 탭이 디스크 파일을 보이고 있고,
+ * 그 그룹에 지금 보이는 탭이 뷰어일 때(미리보기 자신이거나, 훑다 지나간 고정 탭). 다른
+ * 탭(터미널 등)을 앞에 두었으면 따라가지 않는다 — 덮개가 닫혀 있을 때와 같다. 커밋 파일
+ * 미리보기는 커밋 파일 목록의 것이라 트리가 바꾸지 않는다(덮개 시절에도 따로였다).
  */
 export function previewFollowing(dock: ViewerDock | null): boolean {
   if (!dock) return false;
   const preview = findPreview(dock);
-  if (!preview) return false;
+  if (!preview || (preview.params as ViewerParams).source.kind !== "file") return false;
   return isViewerParams(preview.group?.activePanel?.params);
 }
 

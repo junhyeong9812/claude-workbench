@@ -225,6 +225,31 @@ describe("tree keys around the viewer", () => {
     }
   });
 
+  it("a commit file in the preview tab is not the tree's: Esc leaves it and ↑/↓ do not replace it", async () => {
+    const close = vi.fn();
+    const preview = {
+      id: "viewer-m-1",
+      params: { kind: "viewer", source: { kind: "commit", root: "/r", commit: C, path: "x.ts" }, preview: true },
+      group: {} as { activePanel?: unknown },
+      api: { close },
+    };
+    preview.group.activePanel = preview;
+    const api = { panels: [preview], getPanel: () => undefined } as unknown as DockviewApi;
+    registerSurface("primary", api);
+    try {
+      await mount(<FolderTree />);
+      const tree = document.getElementById("folder-tree")!;
+      useAppStore.setState({ treeCursor: `${P}/a.ts` });
+      await key(tree, { key: "Escape" });
+      expect(close).not.toHaveBeenCalled();
+      await key(tree, { key: "ArrowDown" });
+      expect(useAppStore.getState().treeCursor).toBe(`${P}/b.md`);
+      expect(slot()).toBeNull();
+    } finally {
+      unregisterSurface("primary", api);
+    }
+  });
+
   it("Ctrl+E opens the editor and closes a preview of the same file (not of another)", async () => {
     const dock = previewDock("primary", `${P}/a.ts`);
     try {

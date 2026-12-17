@@ -330,11 +330,12 @@ export function FolderTree() {
         }
         break;
       case "Escape":
-        // The tree's Esc closes this surface's preview tab (a pinned tab stays). The
+        // The tree's Esc closes this surface's preview tab of a file (a pinned tab
+        // stays; a commit file belongs to the commit list's keys). The
         // tab dockview brings to front in its place (terminal · Claude · editor)
         // focuses itself as it becomes active — take the focus back, after the close.
         e.preventDefault();
-        closePreview(surfaceDock(surfaceId));
+        closePreview(surfaceDock(surfaceId), (src) => src.kind === "file");
         document.getElementById(treeId)?.focus();
         break;
     }
