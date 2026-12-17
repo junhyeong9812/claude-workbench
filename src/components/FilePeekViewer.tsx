@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { EditorState } from "@codemirror/state";
 import { useAppStore } from "../state/store";
@@ -7,6 +7,7 @@ import { ViewModeToggle } from "./ViewModeToggle";
 import { cmThemeExt } from "./cmTheme";
 import { MarkdownText } from "./TimelineView";
 import { isMarkdownPath } from "./markdown";
+import { formatJson, isJsonPath } from "./jsonView";
 import { handleScrollKey } from "./scrollKeys";
 import { useFileText } from "../hooks/useFileText";
 import type { DroppedFileView } from "./droppedFiles";
@@ -16,8 +17,11 @@ import type { DroppedFileView } from "./droppedFiles";
  * folder tree drives which file the preview tab shows (Enter to open, ↑/↓ to
  * follow). For a markdown file it renders the same 뷰모드 as the change-detail
  * pane (`MarkdownText` — marked+DOMPurify) and `v` toggles to the raw CodeMirror
- * source; other files always show raw source. `Esc` → `onEscape`; `Ctrl+E` →
- * `onEditor` (open it in the editor); `Ctrl+←` → `onBack` (focus back to the tree)
+ * source; a `.json` file's 뷰모드 is the same read-only CodeMirror holding the
+ * JSON re-indented (`formatJson` — on screen only, the file is not changed; the
+ * fold gutter comes with `basicSetup`); other files always show raw source.
+ * `Esc` → `onEscape`; `Ctrl+E` → `onEditor` (open the file on disk in the
+ * editor); `Ctrl+←` → `onBack` (focus back to the tree)
  * — what each does is the tab's call (preview or pinned).
  *
  * `memory` 소스(작업 영역 OS 드롭 — workarea-drop-view): 디스크 경로 없이
@@ -63,12 +67,27 @@ export function FilePeekViewer({
   /** 문법·마크다운 판별 기준 이름 — 디스크 경로 또는 드롭 파일명. */
   const nameForLang = memory ? memory.name : (path ?? "");
   const isImage = memory?.imageUrl != null;
-  // Markdown files default to 뷰모드 (rendered); `v` toggles to raw. Non-markdown
-  // files ignore this and always show the CodeMirror source. A line jump forces
-  // raw so the target line is actually visible.
-  const [markdown, setMarkdown] = useState(line == null);
+  // Markdown and JSON files default to 뷰모드; `v` toggles to raw. Other files
+  // ignore this and always show the CodeMirror source. A line jump forces raw —
+  // the line is the original's (search), and only raw has it where it is.
+  const [viewMode, setViewMode] = useState(line == null);
   const md = !isImage && isMarkdownPath(nameForLang);
-  const showRaw = !md || !markdown;
+  const json = !isImage && !md && isJsonPath(nameForLang);
+  // JSON that cannot be indented (parse failure, over the line cap) shows the
+  // original with the reason — the toggle then says raw, not 뷰모드.
+  const jsonView = useMemo(() => (json && text != null ? formatJson(text) : null), [json, text]);
+  const jsonPretty = viewMode && jsonView?.ok ? jsonView.text : null;
+  const jsonNote =
+    !viewMode || !jsonView
+      ? null
+      : !jsonView.ok
+        ? jsonView.reason
+        : jsonView.exact
+          ? null
+          : "보기용으로 다시 쓴 모습 — 숫자·이스케이프·중복 키 등의 표기가 원문과 다른 곳이 있습니다(원문은 v)";
+  // Markdown 뷰모드 is the rendered HTML; everything else is CodeMirror.
+  const showRaw = !md || !viewMode;
+  const doc = jsonPretty ?? text;
   // 이미지 실제 디코드 실패(<img> 로드 실패) 표시 — 탭/소스 전환 시 초기화
   // (리뷰 W2 + 감사: 정상 이미지에 실패 표시가 남지 않게).
   const [imgErr, setImgErr] = useState(false);
@@ -78,17 +97,17 @@ export function FilePeekViewer({
 
   // Reset 뷰모드 when the peeked file (or jump target) changes.
   useEffect(() => {
-    setMarkdown(line == null);
+    setViewMode(line == null);
   }, [path, line, memory?.name]);
 
   // Build the read-only CodeMirror view only when showing raw source (the host
   // div is only mounted then). Rebuilds on text/path/theme change.
   useEffect(() => {
-    if (isImage || !showRaw || text == null || !hostRef.current) return;
+    if (isImage || !showRaw || doc == null || !hostRef.current) return;
     const view = new EditorView({
       parent: hostRef.current,
       state: EditorState.create({
-        doc: text,
+        doc,
         extensions: [
           basicSetup,
           EditorState.readOnly.of(true),
@@ -98,8 +117,9 @@ export function FilePeekViewer({
         ],
       }),
     });
-    // Jump to the search-result line: select it and center it in view.
-    if (line != null) {
+    // Jump to the search-result line: select it and center it in view — only in
+    // the original text (the line number is the original's, not the indented one's).
+    if (line != null && jsonPretty == null) {
       const clamped = Math.max(1, Math.min(line, view.state.doc.lines));
       const ln = view.state.doc.line(clamped);
       view.dispatch({
@@ -108,7 +128,7 @@ export function FilePeekViewer({
       });
     }
     return () => view.destroy();
-  }, [showRaw, text, theme, path, line, isImage, nameForLang]);
+  }, [showRaw, doc, jsonPretty, theme, path, line, isImage, nameForLang]);
 
   return (
     <div
@@ -134,10 +154,15 @@ export function FilePeekViewer({
           onEditor?.();
           return;
         }
-        if (md && (e.key === "v" || e.key === "V") && !e.ctrlKey && !e.metaKey) {
+        if (
+          (md || (json && jsonView?.ok)) &&
+          (e.key === "v" || e.key === "V") &&
+          !e.ctrlKey &&
+          !e.metaKey
+        ) {
           // 뷰모드 ↔ 원본 (same shortcut as the change-detail pane).
           e.preventDefault();
-          setMarkdown((v) => !v);
+          setViewMode((v) => !v);
           return;
         }
         // ↑/↓/PageUp/PageDown/Home/End scroll the focused content — the markdown
@@ -151,12 +176,19 @@ export function FilePeekViewer({
       <div className="peek-head">
         <span className="peek-title">{memory ? memory.name : fileName(path ?? "")}</span>
         <span className="peek-path">{memory ? "드롭된 파일 — 읽기 전용" : path}</span>
-        {md && <ViewModeToggle markdown={markdown} onToggle={() => setMarkdown((v) => !v)} />}
+        {(md || json) && (
+          <ViewModeToggle
+            markdown={md ? viewMode : jsonPretty != null}
+            disabled={json && jsonView?.ok === false}
+            onToggle={() => setViewMode((v) => !v)}
+          />
+        )}
         <span className="peek-hint">
-          {md ? "v 뷰/원본 · " : ""}↑↓ 스크롤 · Ctrl+← 트리 · Esc 나가기
+          {md || json ? "v 뷰/원본 · " : ""}↑↓ 스크롤 · Ctrl+← 트리 · Esc 나가기
           {onEditor ? " · Ctrl+E 에디터" : ""}
         </span>
       </div>
+      {jsonNote && !err && <div className="peek-note">{jsonNote}</div>}
       {err ? (
         // 빈 화면이 아니라 어느 파일을 왜 못 읽었는지 말한다. 원인은 추측하지 않는다 —
         // "없다"는 읽기 명령이 그렇게 답했을 때만 말하고(복원한 고정 탭의 파일이 그사이

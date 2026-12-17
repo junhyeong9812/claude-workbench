@@ -1641,6 +1641,14 @@ body {
   padding: 12px;
   color: var(--st-danger);
 }
+/* 뷰어의 알림 줄 — JSON 뷰모드가 원문을 보이는 사유, 표기가 원문과 다르다는 말. */
+.peek-note {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  font-size: 0.78em;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+}
 
 /* ---- Editor panel (P2 — editable CodeMirror in a dockview panel) ---- */
 .editor-panel {
@@ -3212,6 +3220,12 @@ body {
 }
 .claudeterm-viewmode-btn:hover {
   background: var(--bg-hover);
+}
+/* 뷰모드를 만들 수 없을 때(JSON 파싱 실패·상한 초과 — 사유는 뷰어의 알림 줄). */
+.claudeterm-viewmode-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+  background: var(--bg-alt);
 }
 .claudeterm-viewer-hint-keys {
   overflow: hidden;
