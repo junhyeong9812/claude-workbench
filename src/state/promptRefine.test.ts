@@ -1514,11 +1514,13 @@ describe("세션에 쓰는 글의 제어 문자 — 모든 경로가 terminalSaf
     const oldPaste = (t: string) => `${START}${oldPasteBody(t)}${END}`;
     const oldSubmit = (t: string, src: "user" | "app") => {
       const body = t.replace(/\s+$/, "");
-      return src === "user" || body.includes("\n") ? [oldPaste(body), "\r"] : [`${body}\r`];
+      // 합의된 동작 변경(2026-12-19): 탭이 든 한 줄은 붙여넣기로 — `|| body.includes("\t")`.
+      return src === "user" || body.includes("\n") || body.includes("\t") ? [oldPaste(body), "\r"] : [`${body}\r`];
     };
     const oldBody = (t: string, src: "user" | "app") => {
       const body = t.replace(/\s+$/, "");
-      return src === "user" || body.includes("\n") ? oldPasteBody(body) : body;
+      // 합의된 동작 변경(2026-12-19): 탭이 든 한 줄은 붙여넣기로 — `|| body.includes("\t")`.
+      return src === "user" || body.includes("\n") || body.includes("\t") ? oldPasteBody(body) : body;
     };
     const plain = [
       "",
@@ -1537,8 +1539,7 @@ describe("세션에 쓰는 글의 제어 문자 — 모든 경로가 terminalSaf
     // 성질 기반: 제어 문자 없는(탭·LF·CRLF 만) 무작위 글.
     let seed = 7;
     const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >>> 16) % n;
-    // 탭은 뺀다: 탭이 든 한 줄 글은 붙여넣기로 가도록 바뀌었다(합의된 동작 변경 — 아래 "탭" describe).
-    const alphabet = ["a", "Z", " ", "\n", "\r\n", "가", "~", "[", "2", "0", "1", "\u00a0", "😀"];
+    const alphabet = ["a", "Z", " ", "\t", "\n", "\r\n", "가", "~", "[", "2", "0", "1", "\u00a0", "😀"];
     for (let i = 0; i < 300; i++) {
       let t = "";
       for (let k = rnd(20); k > 0; k--) t += alphabet[rnd(alphabet.length)];
