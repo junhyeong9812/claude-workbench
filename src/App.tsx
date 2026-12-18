@@ -407,8 +407,8 @@ function AppMain() {
   const devMounted = !!activeProject && devLayerMounted(layerMode, devVisited);
 
   // Symmetric auto-flip (B4): while the dev layer is in front, a VIEW-ROW request
-  // (diff·claudeOpen·run) for the ACTIVE project would otherwise open behind the
-  // dev layer (invisible). Flip that project back to integrated so the front
+  // (diff·claudeOpen·run) for the ACTIVE project (or its repository — the Git
+  // panel names the repo root) would otherwise open behind the dev layer (invisible). Flip that project back to integrated so the front
   // integrated consumer renders it immediately (the consumers re-evaluate on the
   // layerMode change). A request for a different project stays pending for its own
   // consumer. devReview is a SESSION-ROW request and is intentionally NOT flipped

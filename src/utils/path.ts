@@ -9,3 +9,15 @@
  * 단일 함수 강제 통일은 회귀를 만든다(P4 ledger).
  */
 export const basename = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+
+const trimSlash = (p: string): string => p.replace(/\/+$/, "") || "/";
+
+/** Does something opened in `project` work on the repository at `root`? The same
+ * folder, or one inside the other (a project inside a repo, a repo nested in a project).
+ * A folder that only shares a name prefix (`/r2` for `/r`) is not. */
+export function sameRepo(project: string | null, root: string): boolean {
+  if (!project) return false;
+  const a = trimSlash(project);
+  const b = trimSlash(root);
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}

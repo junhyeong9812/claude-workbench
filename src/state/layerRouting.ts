@@ -20,6 +20,8 @@
 //     or hidden. So devReview is NOT front-gated; the project's DevView consumes
 //     it (queued) regardless of the visible layer.
 
+import { sameRepo } from "../utils/path";
+
 export type MainLayerMode = "integrated" | "dev";
 
 /** Which layer is in front for `activeProject`. Absent from the (sparse) map —
@@ -112,14 +114,17 @@ export function nextDevReviewAction(
 /** Symmetric auto-flip (B4): when the dev layer is in FRONT and a VIEW-ROW request
  * (diff·claudeOpen·run) arrives for the active project, flip that project back to
  * integrated so the front-gated integrated consumer can immediately render it —
- * otherwise the panel would open behind the dev layer (invisible). A request for
- * a DIFFERENT project must NOT flip the active project's layer (it stays pending
- * for that project's own consumer), and in integrated mode there is nothing to
- * flip. `requestProject` is the request's project basis (diff uses its `cwd`). */
+ * otherwise the panel would open behind the dev layer (invisible). "For the active
+ * project" includes its repository: the Git panel names the repository root (a
+ * project in a repo's subfolder) or a repo nested in the project (`sameRepo`). A
+ * request for a DIFFERENT project must NOT flip the active project's layer (it stays
+ * pending for that project's own consumer — a worktree's "Claude 열기" switches the
+ * project first), and in integrated mode there is nothing to flip. `requestProject`
+ * is the request's project basis (diff uses its `cwd`). */
 export function shouldFlipToIntegrated(
   mode: MainLayerMode,
   requestProject: string | null | undefined,
   activeProject: string | null,
 ): boolean {
-  return mode === "dev" && requestProject != null && requestProject === activeProject;
+  return mode === "dev" && requestProject != null && sameRepo(activeProject, requestProject);
 }

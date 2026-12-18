@@ -59,6 +59,16 @@ describe("shouldFlipToIntegrated (B4 — symmetric auto-flip for view-row reques
   it("does not flip in integrated mode (nothing to flip)", () => {
     expect(shouldFlipToIntegrated("integrated", A, A)).toBe(false);
   });
+  it("flips for a request of the active project's repository — its root above it, or a repo nested in it", () => {
+    // The Git panel's review buttons name the repository root (a project in a
+    // repo's subfolder), the file diff of a nested repo names that repo.
+    expect(shouldFlipToIntegrated("dev", "/repo", "/repo/a")).toBe(true);
+    expect(shouldFlipToIntegrated("dev", "/repo/a/vendor/lib", "/repo/a")).toBe(true);
+  });
+  it("does not flip for an unrelated folder that only shares a name prefix", () => {
+    expect(shouldFlipToIntegrated("dev", "/repo/a2", "/repo/a")).toBe(false);
+    expect(shouldFlipToIntegrated("dev", "/repo/b", "/repo/a")).toBe(false);
+  });
   it("does not flip with no request project or no active project", () => {
     expect(shouldFlipToIntegrated("dev", null, A)).toBe(false);
     expect(shouldFlipToIntegrated("dev", undefined, A)).toBe(false);

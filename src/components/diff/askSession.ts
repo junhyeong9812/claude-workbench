@@ -3,6 +3,7 @@ import { isTimelineScope, type ReviewScope } from "../../state/reviewScope";
 import { isRefineParams } from "../../state/promptRefine";
 import { isWriteBlocked, labelOfSession, useClaudeStatus } from "../../state/claudeStatus";
 import { useAppStore } from "../../state/store";
+import { sameRepo } from "../../utils/path";
 
 /**
  * "이 변경에 대해 묻기" (T05): which Claude session a review tab's reference goes
@@ -44,16 +45,7 @@ export function claudeSessionOf(panel: DockPanelLike): AskSession | null {
   };
 }
 
-const trimSlash = (p: string): string => p.replace(/\/+$/, "") || "/";
-
-/** Does a session opened in `project` work on the repository at `root`? The same
- * folder, or one inside the other (a project inside a repo, a repo nested in a project). */
-export function sameRepo(project: string | null, root: string): boolean {
-  if (!project) return false;
-  const a = trimSlash(project);
-  const b = trimSlash(root);
-  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-}
+export { sameRepo };
 
 /** Where a review tab's reference goes. */
 export type AskTarget =
