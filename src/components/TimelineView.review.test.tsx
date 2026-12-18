@@ -175,6 +175,12 @@ describe("the request lands in the clicking surface's slot", () => {
     await mountIn("primary", null);
     expect(buttons()).toHaveLength(0);
   });
+
+  it("outside any surface (a popout window's dock) it renders, with no entry point — no dock to open the tab in", async () => {
+    await render(<Wired project="/w" />);
+    expect(host.querySelector(".timeline-item")).not.toBeNull(); // the timeline itself is there
+    expect(buttons()).toHaveLength(0);
+  });
 });
 
 // ---- T04 test worker ----
