@@ -1560,8 +1560,9 @@ body {
   flex-direction: column;
   min-height: 0;
 }
-/* 미리보기 탭의 제목은 기울임 — 다른 파일을 고르면 이 탭이 바뀐다는 표시. */
-.main-area .dv-default-tab[data-viewer-preview] .dv-default-tab-content {
+/* 미리보기 탭의 제목은 기울임 — 다른 파일을 고르면 이 탭이 바뀐다는 표시. 탭의 속성으로만
+   고른다 — 뷰어 탭이 열리는 dock(통합 화면·개발 화면·팝아웃 창) 어디서든 같다. */
+[data-viewer-preview] .dv-default-tab-content {
   font-style: italic;
 }
 .peek-img-body {

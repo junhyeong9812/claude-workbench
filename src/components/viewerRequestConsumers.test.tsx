@@ -258,3 +258,41 @@ describe("dev mode keeps the overlay's keys, in the dev dock", () => {
     expect(useAppStore.getState().projectModes[P]).toBe("dev");
   });
 });
+
+describe("the preview tab's title is italic in both layers' docks", () => {
+  // The rule in App.css that sets the preview tab's italic title, read as written
+  // (from disk: the test runner turns imported CSS into an empty string).
+  let selector = "";
+  beforeAll(async () => {
+    const fsModule = "node:fs"; // the app has no Node types — read through an untyped import
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (p: string, enc: "utf8") => string;
+    };
+    const cwd = (globalThis as unknown as { process: { cwd(): string } }).process.cwd(); // the repo (vitest's root)
+    const css = readFileSync(`${cwd}/src/App.css`, "utf8");
+    const rule = /([^{}]*\[data-viewer-preview\][^{}]*)\{[^}]*font-style:\s*italic/.exec(css);
+    selector = rule![1].replace(/\/\*[\s\S]*?\*\//g, "").trim();
+  });
+  const previewTitle = (dockClass: string) =>
+    host.querySelector(`.${dockClass} .dv-default-tab[data-viewer-preview] .dv-default-tab-content`);
+
+  it("integrated dock", async () => {
+    await mountLayers();
+    await ask(`${P}/a.md`);
+    await settle();
+    // MainArea's dock sits inside .main-area
+    const el = host.querySelector(".main-area .dv-default-tab[data-viewer-preview] .dv-default-tab-content");
+    expect(el).not.toBeNull();
+    expect(el!.matches(selector)).toBe(true);
+  });
+
+  it("dev dock", async () => {
+    useAppStore.setState({ projectModes: { [P]: "dev" } });
+    await mountLayers();
+    await ask(`${P}/a.md`);
+    await settle();
+    const el = previewTitle("dev-session-dock");
+    expect(el).not.toBeNull();
+    expect(el!.matches(selector)).toBe(true);
+  });
+});
