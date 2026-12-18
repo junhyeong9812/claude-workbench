@@ -20,6 +20,7 @@ import { installDragOut, movePanelToNewWindow } from "../state/windowTransfer";
 import {
   findPanelById,
   findSessionPanel,
+  findDevSessionPanel,
   registerSurface,
   unregisterSurface,
 } from "../state/surfaceRegistry";
@@ -762,6 +763,12 @@ export function MainArea({
     const existing = findSessionPanel(p.uuid);
     if (existing) {
       existing.api.setActive();
+      return;
+    }
+    // 개발 dock(표면 목록 밖)에 이미 열린 세션 — 여기 새로 열면 같은 uuid 가 둘이 된다.
+    // 포커스 요청으로 넘겨 DevView 가 개발 레이어를 앞으로 하고 그 탭을 활성화한다.
+    if (findDevSessionPanel(p.uuid)) {
+      useAppStore.getState().requestFocusSession(p.uuid);
       return;
     }
     // project는 항상 전달 — 디코더가 빈 문자열을 거부하므로(S8) 조용한

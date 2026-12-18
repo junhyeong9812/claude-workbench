@@ -78,9 +78,9 @@ export function askTarget(
   cwd: string,
   scope: ReviewScope,
   panels: {
-    /** The panel of session `uuid` in this window (any surface), or null. */
+    /** The panel of session `uuid` in this window (any surface, or the dev layer), or null. */
     sessionPanel: (uuid: string) => DockPanelLike | null;
-    /** This tab's surface's panels. */
+    /** This tab's surface's panels (the primary surface's include the dev layer's). */
     surfacePanels: readonly DockPanelLike[];
   },
 ): AskTarget {

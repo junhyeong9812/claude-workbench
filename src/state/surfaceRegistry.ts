@@ -69,21 +69,46 @@ export function viewerDocks(surfaceId: SurfaceId): DockviewApi[] {
   return docks.filter((d, i): d is DockviewApi => d != null && docks.indexOf(d) === i);
 }
 
+/** `api` 에서 uuid 세션을 소유한 패널 (없거나 dispose 된 api 면 null). */
+function sessionPanelIn(api: DockviewApi, uuid: string) {
+  try {
+    return (
+      api.panels.find((pl) => {
+        const prm = pl.params as { sessionUuid?: string; loadSessionId?: string } | undefined;
+        return prm?.sessionUuid === uuid || prm?.loadSessionId === uuid;
+      }) ?? null
+    );
+  } catch {
+    return null; // disposed api — skip
+  }
+}
+
 /** uuid 세션을 소유한 패널을 전 surface에서 찾는다 (없으면 null).
  * dispose 직후의 stale api가 남아 있을 수 있어 조회는 방어적으로. */
 export function findSessionPanel(uuid: string) {
   for (const api of apis.values()) {
-    try {
-      const p = api.panels.find((pl) => {
-        const prm = pl.params as { sessionUuid?: string; loadSessionId?: string } | undefined;
-        return prm?.sessionUuid === uuid || prm?.loadSessionId === uuid;
-      });
-      if (p) return p;
-    } catch {
-      /* disposed api — skip */
-    }
+    const p = sessionPanelIn(api, uuid);
+    if (p) return p;
   }
   return null;
+}
+
+/**
+ * uuid 세션을 소유한 개발 dock 의 패널 (없으면 null) — {@link findSessionPanel} 과 따로 둔다
+ * (그쪽은 닫기 소유·중복 부착 판정에도 쓰여 표면의 dock 만 본다). 이 창에 이미 열린 세션을
+ * 찾는 쪽(리뷰 탭의 "묻기", 이어서 열기의 중복 막기, 개발 dock 의 포커스 요청 소비)이 함께 본다.
+ */
+export function findDevSessionPanel(uuid: string) {
+  return devDock ? sessionPanelIn(devDock, uuid) : null;
+}
+
+/** 개발 dock 의 패널들 (개발 레이어가 마운트돼 있지 않으면 빈 배열). */
+export function devDockPanels() {
+  try {
+    return devDock ? [...devDock.panels] : [];
+  } catch {
+    return []; // disposed api
+  }
 }
 
 /** 패널 id 소유 surface 조회 (closeRequest 고아 백스톱용). */

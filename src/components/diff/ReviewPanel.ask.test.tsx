@@ -23,7 +23,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 import { ReviewPanel } from "./ReviewPanel";
 import type { ReviewParams, ReviewScope } from "../../state/reviewScope";
 import { useAppStore } from "../../state/store";
-import { registerSurface, unregisterSurface } from "../../state/surfaceRegistry";
+import { registerDevDock, registerSurface, unregisterDevDock, unregisterSurface } from "../../state/surfaceRegistry";
 import { recallArea } from "../../state/panelFocus";
 import { useClaudeStatus } from "../../state/claudeStatus";
 import { injectWrite } from "../../state/promptRefine";
@@ -471,5 +471,52 @@ describe("more of where it goes, and one ask at a time (test worker)", () => {
     expect(seen.length).toBeGreaterThanOrEqual(2);
     for (const r of seen) expect(r).toMatchObject({ uuid: SID, mode: "fill" });
     // A fill request becomes one paste with no CR — promptRefine.test "injectWrite".
+  });
+});
+
+describe("the dev layer's sessions are this window's sessions too", () => {
+  /** A fake dev dock (DevView's) holding `panels`. */
+  function devDock(panels: ReturnType<typeof panel>[]) {
+    const api = { panels, getPanel: (id: string) => panels.find((p) => p.id === id) } as unknown as DockviewApi;
+    registerDevDock(api);
+    return api;
+  }
+  let dev: DockviewApi | null = null;
+  afterEach(() => {
+    if (dev) unregisterDevDock(dev);
+    dev = null;
+  });
+
+  it("a timeline change whose session is the dev session: filled there and focused — not 'not open in this window'", async () => {
+    dock([]);
+    dev = devDock([panel("dev-claude", { kind: "claudeterm", loadSessionId: SID, project: "/w" }, "개발 세션")]);
+    answer({ claude_change_items: ITEM_ANSWER });
+    await mount(ITEM, "/w");
+    await click(ASK);
+    expect(injected()).toMatchObject({ uuid: SID, mode: "fill" });
+    expect(useAppStore.getState().focusSessionRequest?.uuid).toBe(SID);
+    expect(recallArea("dev-claude")).toBe("term");
+    expect(notes()).not.toContain("열려 있지 않아");
+  });
+
+  it("a git change and the repository's only session is the dev session: filled there", async () => {
+    dock([claude("claude-m-3", "x1", "/elsewhere")]);
+    dev = devDock([panel("dev-claude", { kind: "claudeterm", loadSessionId: SID, project: "/r" }, "개발 세션")]);
+    worktree();
+    await mount({ kind: "worktree" });
+    await click(ASK);
+    expect(injected()).toMatchObject({ uuid: SID, mode: "fill" });
+  });
+
+  it("a secondary-surface tab does not look at the dev layer (it belongs to the primary surface)", async () => {
+    // the review tab lives on the secondary surface here
+    const all = [panel(REVIEW_PANEL, { kind: "review" })];
+    registerSurface("secondary", { panels: all, getPanel: (id: string) => all.find((p) => p.id === id) } as unknown as DockviewApi);
+    registerSurface("primary", { panels: [], getPanel: () => undefined } as unknown as DockviewApi);
+    dev = devDock([panel("dev-claude", { kind: "claudeterm", loadSessionId: SID, project: "/r" }, "개발 세션")]);
+    worktree();
+    await mount({ kind: "worktree" });
+    await click(ASK);
+    expect(injected()).toBeNull();
   });
 });

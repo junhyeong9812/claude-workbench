@@ -34,7 +34,7 @@ import {
   type AskTarget,
   type DockPanelLike,
 } from "./askSession";
-import { findSessionPanel, surfaceDock } from "../../state/surfaceRegistry";
+import { devDockPanels, findDevSessionPanel, findSessionPanel, surfaceDock } from "../../state/surfaceRegistry";
 import type { SurfaceId } from "../../state/surfaceContext";
 import { rememberArea } from "../../state/panelFocus";
 import { labelOfSession } from "../../state/claudeStatus";
@@ -338,15 +338,21 @@ export function ReviewView({
     return src ? changeReference(src, shownSelection) : null;
   };
 
-  /** This tab's surface (its dock holds this panel), and the panels there. */
+  /** This tab's surface (its dock holds this panel), and the panels there — on the
+   * primary surface the dev layer's dock too (its sessions sit behind or in front of
+   * the same surface; focusing one brings that layer forward — DevView). */
   const mySurface = (): { id: SurfaceId; panels: DockPanelLike[] } => {
     const panelId = (panelApi as { id?: string } | undefined)?.id;
     const docks = (["primary", "secondary"] as const).map((id) => ({ id, dock: surfaceDock(id) }));
     const mine = docks.find((d) => panelId && d.dock?.getPanel(panelId));
     // Not found (an old tab, a test): every dock of this window.
     const from = mine ? [mine] : docks;
-    return { id: mine?.id ?? "primary", panels: from.flatMap((d) => (d.dock?.panels ?? []) as DockPanelLike[]) };
+    const id = mine?.id ?? "primary";
+    const panels = from.flatMap((d) => (d.dock?.panels ?? []) as DockPanelLike[]);
+    return { id, panels: id === "primary" ? [...panels, ...(devDockPanels() as DockPanelLike[])] : panels };
   };
+  /** The panel of session `uuid` in this window — a surface's dock or the dev layer's. */
+  const sessionPanel = (uuid: string) => findSessionPanel(uuid) ?? findDevSessionPanel(uuid);
 
   const ask = (chosen?: AskSession) => {
     const text = reference();
@@ -364,7 +370,7 @@ export function ReviewView({
         return;
       }
       target = { kind: "session", session: open };
-    } else target = askTarget(cwd, scope, { sessionPanel: findSessionPanel, surfacePanels });
+    } else target = askTarget(cwd, scope, { sessionPanel, surfacePanels });
     if (target.kind !== "session") {
       setNote(key, target);
       return;
@@ -378,7 +384,8 @@ export function ReviewView({
     setNote(key, { kind: "pending", id: started.id, label: s.label });
     watchFill(key, started.id, s.label);
     // Focus lands in the terminal when the tab activates (its restore reads this),
-    // then the tab is brought forward — on whichever surface holds it.
+    // then the tab is brought forward — on whichever surface holds it (MainArea), or
+    // in the dev layer, which then comes forward (DevView).
     rememberArea(s.panelId, "term");
     useAppStore.getState().requestFocusSession(s.uuid);
   };

@@ -15,7 +15,12 @@ import { StudyFileView } from "./StudyFileView";
 import { ViewerPanel, ViewerTab } from "./ViewerPanel";
 import { useAppStore } from "../state/store";
 import { SurfaceProvider } from "../state/surfaceContext";
-import { registerDevDock, unregisterDevDock } from "../state/surfaceRegistry";
+import {
+  findDevSessionPanel,
+  findSessionPanel,
+  registerDevDock,
+  unregisterDevDock,
+} from "../state/surfaceRegistry";
 import { VIEWER_KIND, focusViewer, forgetDropped, openViewer } from "../state/viewerPanels";
 import { fileReviewSeed } from "../state/seedPrompts";
 import { loadAgentOptions, spawnOptionFields } from "../state/agentOptions";
@@ -270,6 +275,33 @@ export function DevView({ project }: { project: string }) {
     // rapid double ✓확인 before mount leaves >1 queued).
     deliverDevReviews();
   };
+
+  // 세션 포커스 요청(리뷰 탭의 "묻기"·이어서 열기·주의 롤업): 그 세션이 이 dock 에만 있으면
+  // (표면 dock 에 있으면 MainArea 몫 — 둘 중 하나만 소비) 개발 레이어를 앞으로 하고 그 탭을
+  // 활성화한 뒤 터미널에 포커스를 둔다. 이미 활성인 탭은 활성화 신호가 없어 스스로 포커스를
+  // 되돌리지 않으므로 여기서 둔다 — 레이어가 막 앞으로 와 보이기 전(visibility:hidden)이면
+  // 포커스가 들지 않아 몇 프레임 다시 시도한다. 마운트 전에 낸 요청은 이 dock 의 것이 아니다.
+  const focusSessionRequest = useAppStore((s) => s.focusSessionRequest);
+  const focusSessionHandledRef = useRef(useAppStore.getState().focusSessionRequest?.nonce ?? 0);
+  useEffect(() => {
+    if (!focusSessionRequest || focusSessionRequest.nonce === focusSessionHandledRef.current) return;
+    focusSessionHandledRef.current = focusSessionRequest.nonce;
+    const { uuid } = focusSessionRequest;
+    if (findSessionPanel(uuid)) return; // a surface's dock owns it — MainArea activates it
+    const panel = findDevSessionPanel(uuid);
+    if (!panel) return;
+    if (!devIsFront(layerMode)) useAppStore.getState().setProjectMode(project, "dev");
+    panel.api.setActive();
+    const content = panel.view.content.element;
+    let tries = 0;
+    const tick = () => {
+      if (content.contains(document.activeElement)) return; // the tab restored its own focus
+      content.querySelector<HTMLElement>(".xterm-helper-textarea, textarea")?.focus();
+      if (!content.contains(document.activeElement) && tries++ < 10) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSessionRequest]);
 
   // Ctrl+B focus: when the dev layer is in front, focus this view's active area —
   // the open editor tab's CodeMirror if one is active, else the dev dock's active
