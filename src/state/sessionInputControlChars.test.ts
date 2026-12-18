@@ -406,6 +406,15 @@ describe("생성한 글 1,200벌: 채우기·제출·시드·확인이 모두 �
     });
   });
 
+  it("성질 8 — 한 조각 제출(붙여넣기로 감싸지 않음)의 본문에는 탭이 없다", () => {
+    run((t) => {
+      for (const input of [t, t.replace(/\n/g, " ")]) {
+        const parts = submitBytes(input, "app");
+        if (parts.length === 1) expect(parts[0].includes("\t"), `조각 ${show(parts)}`).toBe(false);
+      }
+    });
+  });
+
   it("성질 6 — submitBody 는 submitBytes 가 실제로 보낸 본문과 같다", () => {
     run((t) => {
       for (const source of ["user", "app"] as const) {
@@ -413,5 +422,25 @@ describe("생성한 글 1,200벌: 채우기·제출·시드·확인이 모두 �
         expect(submitBody(t, source), `source ${source} 조각 ${show(parts)}`).toBe(sentBody(parts));
       }
     });
+  });
+});
+
+// ---- 탭이 든 한 줄 앱 시드 (2026-12-19 결정 — 합의된 동작 변경) ----------------
+
+describe("탭이 든 한 줄 앱 시드는 붙여넣기로 간다(Tab 키가 되지 않는다)", () => {
+  // 붙여넣기 껍데기 밖의 탭은 글자가 아니라 Tab 키다. 위 "평소 글" 표의 `탭\t사이`
+  // 앱 시드가 한 조각에서 두 조각으로 바뀐 것이 이 결정이다.
+  const CHOSEN = ["탭\t사이", "파일 `a\tb.ts` 검토", "\t앞", "끝\t", "a\t\tb", "a\x1b\tb", "a\r\tb"];
+  for (const t of CHOSEN) {
+    it(show(t), () => {
+      const parts = submitBytes(t, "app");
+      if (parts.length === 1) expect(parts[0].includes("\t"), `조각 ${show(parts)}`).toBe(false);
+      expectSafeSubmit(parts, t);
+      expect(submitBody(t, "app")).toBe(sentBody(parts));
+    });
+  }
+
+  it("탭이 남는 한 줄 앱 시드는 두 조각이고 탭은 글자로 보존된다", () => {
+    expect(submitBytes("탭\t사이", "app")).toEqual([`${START}탭\t사이${END}`, "\r"]);
   });
 });
