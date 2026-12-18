@@ -114,17 +114,21 @@ export function nextDevReviewAction(
 /** Symmetric auto-flip (B4): when the dev layer is in FRONT and a VIEW-ROW request
  * (diff·claudeOpen·run) arrives for the active project, flip that project back to
  * integrated so the front-gated integrated consumer can immediately render it —
- * otherwise the panel would open behind the dev layer (invisible). "For the active
- * project" includes its repository: the Git panel names the repository root (a
- * project in a repo's subfolder) or a repo nested in the project (`sameRepo`). A
- * request for a DIFFERENT project must NOT flip the active project's layer (it stays
- * pending for that project's own consumer — a worktree's "Claude 열기" switches the
- * project first), and in integrated mode there is nothing to flip. `requestProject`
- * is the request's project basis (diff uses its `cwd`). */
+ * otherwise the panel would open behind the dev layer (invisible). A request for
+ * a DIFFERENT project must NOT flip the active project's layer (it stays pending
+ * for that project's own consumer), and in integrated mode there is nothing to
+ * flip. `requestPath` is the request's address: by default a project (claudeOpen·
+ * run — the same project only; another project inside it, such as a worktree folder
+ * kept in the repo, is a different project), or with `by: "repo"` a repository
+ * (diff's `cwd` — the Git panel names the repository root above a project in its
+ * subfolder, or a repo nested in the project: one inside the other counts, `sameRepo`). */
 export function shouldFlipToIntegrated(
   mode: MainLayerMode,
-  requestProject: string | null | undefined,
+  requestPath: string | null | undefined,
   activeProject: string | null,
+  by: "project" | "repo" = "project",
 ): boolean {
-  return mode === "dev" && requestProject != null && sameRepo(activeProject, requestProject);
+  if (mode !== "dev" || requestPath == null || activeProject == null) return false;
+  return by === "repo" ? sameRepo(activeProject, requestPath) : requestPath === activeProject;
 }
+

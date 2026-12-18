@@ -407,7 +407,7 @@ function AppMain() {
   const devMounted = !!activeProject && devLayerMounted(layerMode, devVisited);
 
   // Symmetric auto-flip (B4): while the dev layer is in front, a VIEW-ROW request
-  // (diff·claudeOpen·run) for the ACTIVE project (or its repository — the Git
+  // (diff·claudeOpen·run) for the ACTIVE project (a diff: its repository — the Git
   // panel names the repo root) would otherwise open behind the dev layer (invisible). Flip that project back to integrated so the front
   // integrated consumer renders it immediately (the consumers re-evaluate on the
   // layerMode change). A request for a different project stays pending for its own
@@ -422,7 +422,7 @@ function AppMain() {
     const flip = () => useAppStore.getState().setProjectMode(activeProject, "integrated");
     // P5 F1: 자동-flip은 **주 표면(primary)** 슬롯만 본다 — dev 레이어는 주 표면
     // 전용이고 부 표면은 integrated 고정이라 flip 대상이 아니다.
-    if (shouldFlipToIntegrated(layerMode, diffRequest.primary?.cwd, activeProject)) return flip();
+    if (shouldFlipToIntegrated(layerMode, diffRequest.primary?.cwd, activeProject, "repo")) return flip();
     if (shouldFlipToIntegrated(layerMode, claudeOpenRequest.primary?.project, activeProject)) return flip();
     if (shouldFlipToIntegrated(layerMode, runRequest.primary?.project, activeProject)) return flip();
   }, [diffRequest, claudeOpenRequest, runRequest, layerMode, activeProject]);
