@@ -153,15 +153,21 @@ describe("a focus request for the dev session", () => {
     expect(document.activeElement).toBe(devTabs()[0]);
   });
 
-  it("a session in the integrated dock is still the integrated layer's (it stays integrated)", async () => {
+  it("a session that also has a tab in the integrated dock (an older duplicate) is the integrated layer's — one consumer", async () => {
     await mountLayers();
-    await act(async () =>
-      useAppStore.getState().requestSessionResume({ uuid: OTHER, project: P, title: "s" }, "primary"),
-    );
-    await settle();
+    await act(async () => {
+      surfaceDock("primary")!.addPanel({
+        id: "claude-dup",
+        component: "claudeterm",
+        params: { kind: "claudeterm", loadSessionId: DEV, project: P },
+      });
+    });
     await act(async () => useAppStore.getState().setProjectMode(P, "dev"));
-    await act(async () => useAppStore.getState().requestFocusSession(OTHER));
+    document.body.focus();
+    await act(async () => useAppStore.getState().requestFocusSession(DEV));
     await settle();
     expect(mode()).toBe("integrated");
+    // the dev layer (now behind) did not take the focus into its copy
+    expect(host.querySelector(".dev-session-dock")!.contains(document.activeElement)).toBe(false);
   });
 });
