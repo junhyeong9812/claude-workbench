@@ -392,7 +392,7 @@ export function MainArea({
     return id;
   };
 
-  // Open a file in the editor when requested (from the peek viewer or tree). Focus
+  // Open a file in the editor when requested (a viewer tab's Ctrl+E, or the tree). Focus
   // an already-open editor for the same file instead of opening a duplicate.
   // (통합·개발 두 레이어가 동시 마운트되므로 — MainArea가 언마운트된다는 옛 전제
   // 폐기 — 앞 레이어인 통합 모드일 때만 소비한다. 개발 모드면 요청을 건드리지
@@ -749,7 +749,7 @@ export function MainArea({
   }, [detachPanelRequest]);
 
   /** Resume a saved session — already open (live uuid or resume id) → activate
-   * that panel; otherwise open a claudeterm pinned to the session's own project
+   * that panel (one in the dev layer's dock: the dev layer comes forward on it); otherwise open a claudeterm pinned to the session's own project
    * (activeProject 전환 없음 — spec §2 resume 의미 보존). `position`은 드롭 존
    * 배치(중앙='within'=그 그룹 탭, 가장자리=그 방향 스플릿). */
   const openOrActivateSession = (

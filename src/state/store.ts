@@ -479,7 +479,8 @@ interface AppState {
   editorOpenRequest: SurfaceSlots<{ path: string }>;
   /** A request to open a diff panel (consumed by MainArea), or null. Transient. */
   diffRequest: SurfaceSlots<DiffSpec>;
-  /** A request to open files in viewer tabs (consumed by MainArea). Transient. */
+  /** A request to open files in viewer tabs (consumed by the front layer's dock — MainArea,
+   * or DevView while the primary surface's project is in dev mode). Transient. */
   viewerRequest: SurfaceSlots<ViewerRequest>;
   /** A request to open a new Claude session bound to `project` (consumed by
    * MainArea, which owns the dockview api), or null. Transient — used by the
@@ -757,7 +758,7 @@ interface AppState {
   requestEditorOpen: (path: string | null, surfaceId?: SurfaceId) => void;
   /** Request opening a diff panel (MainArea consumes + clears with null). */
   requestDiff: (spec: DiffSpec | null, surfaceId?: SurfaceId) => void;
-  /** Request opening files in viewer tabs (MainArea consumes + clears with null). */
+  /** Request opening files in viewer tabs (MainArea or, in dev mode, DevView consumes + clears with null). */
   requestViewer: (req: ViewerRequest | null, surfaceId?: SurfaceId) => void;
   /** Request opening a new Claude session in `project` (MainArea consumes + clears).
    * Optional `seed`/`title` pre-seed a review session. */
