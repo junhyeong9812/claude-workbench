@@ -27,9 +27,14 @@
  * 리뷰 "묻기")은 전부 {@link terminalSafe}를 지난다** — 줄바꿈·탭 외의 제어 문자는
  * 보이는 글자(␛ ␍ ␀ … · ␡ · �)가 되고 CR·CRLF 는 LF 가 된다. 지우지 않고 바꾸는
  * 이유는 원문에 무엇이 있었는지 입력창에서 보이게 하기 위해서다. 본문에 ESC 와 CR 이
- * 하나도 남지 않으므로 본문이 붙여넣기를 중간에 끝내거나(`ESC[201~` — 겹쳐 써서
- * 조립하는 것까지) 키 입력·제출이 될 길이 없다. 붙여넣기 표식만 지우던 예전 정리는
- * 겹쳐 쓴 표식(`ESC[20` + `ESC[201~` + `1~`)을 지운 자리에서 새 종료 표식을 만들었다.
+ * 하나도 남지 않으므로 본문이 붙여넣기를 중간에 끝내지(`ESC[201~` — 겹쳐 써서
+ * 조립하는 것까지) 못한다. 붙여넣기 표식만 지우던 예전 정리는 겹쳐 쓴 표식
+ * (`ESC[20` + `ESC[201~` + `1~`)을 지운 자리에서 새 종료 표식을 만들었다.
+ * 정리가 남기는 LF·탭은 **붙여넣기 안에서만** 글자다 — 감싸지 않고 쓰는 길(한 줄 앱
+ * 시드 · 정리 세션 규약 시드)에서는 LF 는 소프트 개행, 탭은 Tab 키가 되므로 그 길은
+ * 둘 다 남기지 않는다(한 줄 앱 시드는 탭이 있으면 감싸고 — {@link submitBytes} —
+ * 규약 시드는 공백으로 접는다 — {@link singleLineSubmitBytes}). 그래서 어느 길에서도
+ * 본문이 키 입력·제출이 되지 않는다.
  */
 import { findPanelById } from "./surfaceRegistry";
 
@@ -432,9 +437,13 @@ export type SubmitSource =
  *   조각으로 끝내 300ms 지연과 붙여넣기 왕복을 아낀다(가장 흔한 경로다). 다만
  *   템플릿에 끼워 넣는 값(파일 경로·커밋 제목)은 코드가 고른 글이 아니다 — 그래서
  *   "모양을 안다"는 것은 바이트를 그대로 흘려도 된다는 뜻이 아니고, 본문은 출처와
- *   무관하게 {@link terminalSafe}를 지난다({@link submitBody}).
+ *   무관하게 {@link terminalSafe}를 지난다({@link submitBody}). 또 붙여넣기로 감싸지
+ *   않는 한 조각에는 **탭도 남기지 않는다**: 정리는 탭을 글자로 두지만, 껍데기 밖의
+ *   탭은 글자가 아니라 **Tab 키**(claude TUI 의 자동완성 수락·모드 전환일 수 있다)다.
+ *   그래서 탭이 든 한 줄 글은 붙여넣기로 감싸 보낸다 — 탭은 글자로 보존되고, 두
+ *   조각이라 제출이 {@link REFINE_SUBMIT_CR_DELAY} 만큼 늦어지는 것이 유일한 차이다.
  *
- * 순서가 계약이다: **정리 → 끝 공백 제거 → 단일행 판정**. 정리가 판정보다 먼저라야
+ * 순서가 계약이다: **정리 → 끝 공백 제거 → 단일행 판정(줄바꿈·탭 없음)**. 정리가 판정보다 먼저라야
  * 본문 안의 단독 CR(정리 뒤 LF)이 한 줄 시드를 중간에서 제출하지 못하고 멀티라인
  * 붙여넣기로 간다. 끝 공백 제거가 정리보다 뒤라야 끝에 붙은 제어 문자(JS `\s`에
  * 드는 `\x0b`·`\x0c`)가 조용히 지워지지 않고 보이는 글자로 남는다.
@@ -448,7 +457,7 @@ export type SubmitSource =
  */
 export function submitBytes(text: string, source: SubmitSource = "app"): string[] {
   const body = submitBody(text, source);
-  if (source === "user" || body.includes("\n")) return submitPasteBytes(body);
+  if (source === "user" || body.includes("\n") || body.includes("\t")) return submitPasteBytes(body);
   return [`${body}\r`];
 }
 
@@ -459,11 +468,13 @@ export function submitBytes(text: string, source: SubmitSource = "app"): string[
  * 제출로 동작하는 것은 입력 버퍼가 한 줄일 때뿐이라(실측) 줄바꿈을 공백으로 접어
  * `\r` 한 조각으로 보내는 것이 이 길의 기존 규약이다(두 길을 합치면 제출 정책이 바뀐다).
  * 본문은 먼저 {@link terminalSafe}를 지난다 — CR 은 LF 가 되어 접기에서 공백이 되고,
- * 그 밖의 제어 문자는 보이는 글자가 되므로 `\r`은 맨 끝 하나뿐이다. 앞뒤 공백은
- * 예전처럼 줄바꿈에 붙은 것만 접힌다(제어 문자가 없는 시드의 바이트는 그대로).
+ * 그 밖의 제어 문자는 보이는 글자가 되므로 `\r`은 맨 끝 하나뿐이다. 붙여넣기로
+ * 감싸지 않으므로 **탭도 줄바꿈처럼 공백으로 접는다** — 껍데기 밖의 탭은 글자가 아니라
+ * Tab 키다. 접기는 줄바꿈·탭과 그 양옆의 공백을 묶어 공백 하나로 바꾸고, 그 밖의 앞뒤
+ * 공백은 예전처럼 둔다(제어 문자·탭이 없는 시드의 바이트는 그대로).
  */
 export function singleLineSubmitBytes(text: string): string {
-  return `${terminalSafe(text).replace(/\s*\n\s*/g, " ")}\r`;
+  return `${terminalSafe(text).replace(/\s*[\n\t]\s*/g, " ")}\r`;
 }
 
 /**

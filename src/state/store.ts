@@ -519,7 +519,9 @@ interface AppState {
    *   여러 줄은 붙여넣기 + 따로 쓰는 CR. 끝에 LF 가 아니라 CR 이다.
    * - `"fill"` — bracketed paste로 **입력창에 채우기만**. CR을 절대 만들지 않는다
    *   (`promptRefine.bracketedPaste`). 정리 세션의 최종본·리뷰 "묻기"가 이 길로 간다.
-   * 두 길 모두 본문의 제어 문자는 `promptRefine.terminalSafe`가 보이는 글자로 바꾼다. */
+   * 두 길 모두 본문의 제어 문자는 `promptRefine.terminalSafe`가 보이는 글자로 바꾼다.
+   * 붙여넣기로 감싸지 않는 단일행 조각에는 탭도 남지 않는다(탭은 Tab 키다 — 탭이 든
+   * 한 줄은 붙여넣기 + CR 로 간다). */
   claudeInjectRequest: {
     /** 이 요청의 고유 id — 배달 결과를 짝지어 확인하는 유일한 키. */
     id: string;

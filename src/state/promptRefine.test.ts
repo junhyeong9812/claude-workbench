@@ -1536,8 +1536,9 @@ describe("세션에 쓰는 글의 제어 문자 — 모든 경로가 terminalSaf
     ];
     // 성질 기반: 제어 문자 없는(탭·LF·CRLF 만) 무작위 글.
     let seed = 7;
-    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
-    const alphabet = ["a", "Z", " ", "\t", "\n", "\r\n", "가", "~", "[", "2", "0", "1", "\u00a0", "😀"];
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >>> 16) % n;
+    // 탭은 뺀다: 탭이 든 한 줄 글은 붙여넣기로 가도록 바뀌었다(합의된 동작 변경 — 아래 "탭" describe).
+    const alphabet = ["a", "Z", " ", "\n", "\r\n", "가", "~", "[", "2", "0", "1", "\u00a0", "😀"];
     for (let i = 0; i < 300; i++) {
       let t = "";
       for (let k = rnd(20); k > 0; k--) t += alphabet[rnd(alphabet.length)];
@@ -1554,7 +1555,7 @@ describe("세션에 쓰는 글의 제어 문자 — 모든 경로가 terminalSaf
 
   it("어떤 글도 채우기에서 제출되지 않는다 — 무작위 적대적 입력", () => {
     let seed = 11;
-    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >>> 16) % n;
     const alphabet = [ESC, "[", "2", "0", "1", "~", "\r", "\n", "\x9b", "\x00", "\x07", "\x7f", "\x85", "a", "가", " ", "\x0b"];
     for (let i = 0; i < 1500; i++) {
       let t = "";
@@ -1603,7 +1604,8 @@ describe("singleLineSubmitBytes — 정리 세션 시드도 terminalSafe 를 지
     expect(singleLineSubmitBytes("a\nb")).toBe("a b\r");
     expect(singleLineSubmitBytes("a  \n\n  b\n")).toBe("a b \r");
     expect(singleLineSubmitBytes("a\r\nb")).toBe("a b\r");
-    expect(singleLineSubmitBytes("\t탭\n")).toBe("\t탭 \r");
+    // 탭이 든 입력은 예외 — 아래 "탭은 공백으로 접힌다"(합의된 동작 변경, 2026-12-19).
+    expect(singleLineSubmitBytes("\t탭\n")).toBe(" 탭 \r");
     expect(singleLineSubmitBytes("a\u00a0\nb")).toBe("a b\r");
   });
 
@@ -1613,5 +1615,58 @@ describe("singleLineSubmitBytes — 정리 세션 시드도 terminalSafe 를 지
     expect(seed.includes("\n")).toBe(false);
     expect(singleLineSubmitBytes(seed)).toBe(old(seed));
     expect(singleLineSubmitBytes(seed)).toBe(`${seed}\r`);
+  });
+});
+
+// ---- 붙여넣기로 감싸지 않는 길의 탭: Tab 키가 되지 않는다 (2026-12-19 결정) -----
+
+describe("탭이 든 한 줄 글은 Tab 키로 세션에 들어가지 않는다", () => {
+  const ESC = "\x1b";
+  const START = `${ESC}[200~`;
+  const END = `${ESC}[201~`;
+  /** 붙여넣기 껍데기 밖에 남은 글자 — 키 스트림으로 해석되는 부분. */
+  const outsidePaste = (parts: string[]) =>
+    parts.map((p) => (p.startsWith(START) && p.endsWith(END) ? "" : p)).join("");
+
+  it("탭이 든 한 줄 앱 시드는 붙여넣기 + 따로 쓰는 CR 로 간다 — 탭은 글자로 보존된다", () => {
+    const text = "파일 `a\tb.ts` 검토";
+    expect(submitBytes(text, "app")).toEqual([bracketedPaste(text), "\r"]);
+    expect(submitBody(text, "app")).toBe(text);
+    expect(bracketedPaste(text)).toBe(`${START}${text}${END}`);
+  });
+
+  it("탭이 없는 한 줄 앱 시드는 여전히 한 조각이다", () => {
+    expect(submitBytes("파일 `a b.ts` 검토", "app")).toEqual(["파일 `a b.ts` 검토\r"]);
+  });
+
+  it("실제 시드 생성기에 탭이 든 경로를 넣어도 날것의 탭은 붙여넣기 밖에 없다", () => {
+    for (const seed of [fileReviewSeed("src/a\tb.ts"), testGenSeed("src/a\tb.ts", "src/a\tb.test.ts"), testGenSeed("src/\tc.ts", null)]) {
+      const parts = submitBytes(seed, "app");
+      expect(outsidePaste(parts).includes("\t"), JSON.stringify(parts)).toBe(false);
+      expect(parts[parts.length - 1]).toBe("\r");
+      expect(submitBody(seed, "app")).toBe(seed);
+    }
+  });
+
+  it("한 조각 제출의 본문에는 탭이 없다 — 무작위 입력", () => {
+    let seed = 23;
+    // 윗자리를 쓴다 — LCG 의 아랫자리는 주기가 짧아 작은 n 에서 조합이 몇 개로 굳는다.
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >>> 16) % n;
+    const alphabet = ["\t", " ", "a", "가", "\x1b", "\r", "\x0b", "\u00a0"];
+    for (let i = 0; i < 500; i++) {
+      let t = "";
+      for (let k = rnd(12); k > 0; k--) t += alphabet[rnd(alphabet.length)];
+      const parts = submitBytes(t, "app");
+      if (parts.length === 1) expect(parts[0].includes("\t"), JSON.stringify(t)).toBe(false);
+      expect(outsidePaste(parts).includes("\t")).toBe(false);
+    }
+  });
+
+  it("정리 세션 규약 시드는 탭을 공백으로 접는다 — 줄바꿈 접기와 같은 결(양옆 공백까지 하나로)", () => {
+    expect(singleLineSubmitBytes("a\tb")).toBe("a b\r");
+    expect(singleLineSubmitBytes("a \t\t b")).toBe("a b\r");
+    expect(singleLineSubmitBytes("a\t\n\tb")).toBe("a b\r");
+    expect(singleLineSubmitBytes("\t앞")).toBe(" 앞\r");
+    for (const t of ["a\tb", "\t\t", "x\x1b\t\ry"]) expect(singleLineSubmitBytes(t).includes("\t")).toBe(false);
   });
 });
