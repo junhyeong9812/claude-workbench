@@ -514,9 +514,12 @@ interface AppState {
    *
    * `mode` decides the bytes written to the PTY, and it is the whole safety
    * boundary of the prompt-refine [적용] path:
-   * - `"submit"` (default, 기존 동작 그대로) — 텍스트 + LF.
+   * - `"submit"` (default) — 패널의 시드 제출 경로(`submitSeed` →
+   *   `promptRefine.submitBytes(text, "app")`): 단일행은 `본문 + CR` 한 조각,
+   *   여러 줄은 붙여넣기 + 따로 쓰는 CR. 끝에 LF 가 아니라 CR 이다.
    * - `"fill"` — bracketed paste로 **입력창에 채우기만**. CR을 절대 만들지 않는다
-   *   (`promptRefine.bracketedPaste`). 정리 세션의 최종본이 이 길로만 간다. */
+   *   (`promptRefine.bracketedPaste`). 정리 세션의 최종본·리뷰 "묻기"가 이 길로 간다.
+   * 두 길 모두 본문의 제어 문자는 `promptRefine.terminalSafe`가 보이는 글자로 바꾼다. */
   claudeInjectRequest: {
     /** 이 요청의 고유 id — 배달 결과를 짝지어 확인하는 유일한 키. */
     id: string;
