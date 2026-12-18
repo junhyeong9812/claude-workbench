@@ -12,11 +12,10 @@ import {
   EXCERPT_MAX_LINES,
   capExcerpt,
   changeReference,
-  terminalSafe,
   type ReferenceSource,
   type ReferencedEdit,
 } from "./changeReference";
-import { bracketedPaste } from "../../state/promptRefine";
+import { bracketedPaste, terminalSafe } from "../../state/promptRefine";
 import type { CompareList } from "./compare";
 
 const S = "11111111-2222-3333-4444-555555555555";

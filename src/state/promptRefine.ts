@@ -979,6 +979,22 @@ function pasteBody(text: string): string {
   return text.replace(/\x1b\[20[01]~/g, "").replace(/\r\n?/g, "\n");
 }
 
+/**
+ * Make `text` safe to put inside a bracketed paste: every control character
+ * except newline and tab becomes a visible stand-in (C0 → its Control Pictures
+ * glyph ␛ ␍ …, DEL → ␡, C1 → �), CRLF and lone CR become a newline. File
+ * contents are untrusted bytes — an ESC could end the paste (`ESC[201~`) or start
+ * a key sequence, and a CR is the submit key; after this none is left, so no
+ * sequence can form from what remains.
+ */
+export function terminalSafe(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => {
+    const code = c.charCodeAt(0);
+    if (code < 0x20) return String.fromCharCode(0x2400 + code);
+    return code === 0x7f ? "␡" : "�";
+  });
+}
+
 /** [적용] 가능 여부 판정에 필요한 사실들 (전부 호출부가 관측해 넘긴다). */
 export interface ApplyGate {
   /** 추출된 최종본 (닫힌 `prompt` 블록). 없으면 null. */
