@@ -567,7 +567,9 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       try {
         // "fill" = 프롬프트 정리 [적용]·리뷰 "묻기" — 입력창에 **채우기만** 한다:
         // bracketed paste 한 번, CR 없음(`promptRefine.injectWrite`/`bracketedPaste`가
-        // 그 불변식을 소유하고 테스트가 쓰일 바이트로 고정한다). 실측(2026-08-05,
+        // 그 불변식을 소유하고 테스트가 쓰일 바이트로 고정한다). 본문의 제어 문자는
+        // 두 길 모두 `promptRefine.terminalSafe`가 보이는 글자로 바꾼다 — 본문이
+        // 붙여넣기를 끝내거나 키 입력·제출이 될 수 없다. 실측(2026-08-05,
         // claude CLI 2.1.222): 이 형태로 여러 줄을 넣으면 입력창에 그대로 채워지고
         // 전사 파일조차 생기지 않는다(=제출 안 됨). 그 밖(시드·개발 모드 ✓확인)은 **제출**이다.
         const w = injectWrite(req);
