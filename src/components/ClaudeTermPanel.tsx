@@ -69,6 +69,7 @@ import {
   sendBlockReason,
   shouldNavPanes,
   submitBytes,
+  singleLineSubmitBytes,
   type SeedFireInfo,
   type SeedGate,
   type SeedScheduler,
@@ -476,8 +477,9 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
    *
    * 실측(같은 날): claude TUI는 `\r`만 제출로 읽고 — `\n`은 소프트 개행이다 —
    * 그나마도 입력 버퍼가 **한 줄일 때만** 제출된다. 그래서 시드는 한 줄이고
-   * (`refineSeedPrompt`), 개행이 섞여 들어와도 공백으로 접어 계약을 지킨다. */
-  const submitSingleLine = (text: string) => writeToSession(`${text.replace(/\s*\n\s*/g, " ")}\r`);
+   * (`refineSeedPrompt`), 개행이 섞여 들어와도 공백으로 접어 계약을 지킨다. 바이트는
+   * 순수 규칙이 정한다(`promptRefine.singleLineSubmitBytes` — 제어 문자 정리 포함). */
+  const submitSingleLine = (text: string) => writeToSession(singleLineSubmitBytes(text));
 
   /**
    * [시드 재주입] — 자동 주입이 빗나갔을 때 사용자가 직접 누르는 길.

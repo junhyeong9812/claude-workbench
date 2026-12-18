@@ -41,6 +41,7 @@ import {
   shouldNavPanes,
   submitBytes,
   submitPasteBytes,
+  singleLineSubmitBytes,
   terminalSafe,
   type RefineDock,
 } from "./promptRefine";
@@ -1567,5 +1568,50 @@ describe("세션에 쓰는 글의 제어 문자 — 모든 경로가 terminalSaf
         else expect(CONTROL.test(parts[0].slice(0, -1)) || parts[0].includes(ESC)).toBe(false);
       }
     }
+  });
+});
+
+// ---- 정리 세션의 규약 시드: 한 줄로 접어 붙여넣기 없이 제출하는 길 ------------
+
+describe("singleLineSubmitBytes — 정리 세션 시드도 terminalSafe 를 지난다", () => {
+  const ESC = "\x1b";
+  const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+
+  it("제어 문자가 든 시드도 CR 은 맨 끝 한 번이고 제어 문자는 보이는 글자로 남는다", () => {
+    const hostile = [
+      "앞\r뒤",
+      `a${ESC}[201~b`,
+      `x${ESC}[20${ESC}[201~1~\ry`,
+      "a\x9b201~\rb",
+      "a\x00b\x07c\x7fd",
+    ];
+    for (const t of hostile) {
+      const out = singleLineSubmitBytes(t);
+      expect(out.indexOf("\r"), JSON.stringify(t)).toBe(out.length - 1);
+      expect(out.includes(ESC)).toBe(false);
+      expect(CONTROL.test(out.slice(0, -1))).toBe(false);
+      expect(out.includes("\n")).toBe(false);
+    }
+    expect(singleLineSubmitBytes(`x${ESC}[20${ESC}[201~1~\ry`)).toBe("x␛[20␛[201~1~ y\r");
+    expect(singleLineSubmitBytes("a\x9b201~\x00\x07\x7f")).toBe("a�201~␀␇␡\r");
+  });
+
+  it("여러 줄 시드는 한 줄로 접힌다 — 앞뒤 공백 처리는 이전과 같다", () => {
+    // 리터럴 = 변경 전 `${t.replace(/\s*\n\s*/g, " ")}\r` 의 실제 출력.
+    expect(singleLineSubmitBytes("  앞 공백")).toBe("  앞 공백\r");
+    expect(singleLineSubmitBytes("끝 공백  ")).toBe("끝 공백  \r");
+    expect(singleLineSubmitBytes("a\nb")).toBe("a b\r");
+    expect(singleLineSubmitBytes("a  \n\n  b\n")).toBe("a b \r");
+    expect(singleLineSubmitBytes("a\r\nb")).toBe("a b\r");
+    expect(singleLineSubmitBytes("\t탭\n")).toBe("\t탭 \r");
+    expect(singleLineSubmitBytes("a\u00a0\nb")).toBe("a b\r");
+  });
+
+  it("실제 규약 시드의 바이트는 변경 전과 같다", () => {
+    const seed = refineSeedPrompt();
+    const old = (t: string) => `${t.replace(/\s*\n\s*/g, " ")}\r`;
+    expect(seed.includes("\n")).toBe(false);
+    expect(singleLineSubmitBytes(seed)).toBe(old(seed));
+    expect(singleLineSubmitBytes(seed)).toBe(`${seed}\r`);
   });
 });

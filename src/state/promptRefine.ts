@@ -453,6 +453,20 @@ export function submitBytes(text: string, source: SubmitSource = "app"): string[
 }
 
 /**
+ * 정리 세션의 규약 시드를 **한 줄로 접어 붙여넣기 없이** 제출하는 바이트 — 한 조각.
+ *
+ * {@link submitBytes}와 따로 있는 이유: 이 시드는 대화를 시작시켜야 하고, CR 이
+ * 제출로 동작하는 것은 입력 버퍼가 한 줄일 때뿐이라(실측) 줄바꿈을 공백으로 접어
+ * `\r` 한 조각으로 보내는 것이 이 길의 기존 규약이다(두 길을 합치면 제출 정책이 바뀐다).
+ * 본문은 먼저 {@link terminalSafe}를 지난다 — CR 은 LF 가 되어 접기에서 공백이 되고,
+ * 그 밖의 제어 문자는 보이는 글자가 되므로 `\r`은 맨 끝 하나뿐이다. 앞뒤 공백은
+ * 예전처럼 줄바꿈에 붙은 것만 접힌다(제어 문자가 없는 시드의 바이트는 그대로).
+ */
+export function singleLineSubmitBytes(text: string): string {
+  return `${terminalSafe(text).replace(/\s*\n\s*/g, " ")}\r`;
+}
+
+/**
  * 이 본문이 세션에 **실제로 들어가는 형태** — {@link submitBytes}가 보낼 것에서
  * 제출 키(CR)와 붙여넣기 껍데기를 뺀 알맹이.
  *
@@ -990,7 +1004,8 @@ export function injectWrite(req: { text: string; mode?: "submit" | "fill" }): In
 
 /**
  * 앱이 세션에 쓰는 글의 정리 — **한 벌**. 채우기({@link bracketedPaste})·제출
- * ({@link submitBytes}·{@link submitBody} — 단일행 시드 포함)·리뷰 "묻기"
+ * ({@link submitBytes}·{@link submitBody} — 단일행 시드 포함 · 정리 세션 시드의
+ * {@link singleLineSubmitBytes})·리뷰 "묻기"
  * (`changeReference`)가 모두 이것을 지난다.
  *
  * Make `text` safe to put inside a bracketed paste: every control character
