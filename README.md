@@ -15,10 +15,18 @@
 - **Claude Code 세션 (아키텍처 A)** — 진짜 `claude` CLI를 PTY로 띄우고, 세션 JSONL(`~/.claude/projects/<slug>/<uuid>.jsonl`)을 tail 해 **타임라인**으로 렌더.
   - 멀티 세션, 세션 관리(생성/재오픈/닫기/삭제/rename), 토큰 사용량·서브에이전트 트리.
   - **세션 아카이브 (라이브 체크포인트)** — 버튼 한 번으로 JSONL 원본 복사 + 정규화 JSON + **자기완결 `book.html`**(대화를 처음부터 단계별로 넘겨보는 책, 외부 의존 0) + 헤드리스 `claude -p` 추출로 **요약·지식 베이스**(issue/method/domain frontmatter + INDEX.md) 생성. 멱등 재아카이브, 세션은 계속 사용 가능.
-  - **아카이브 브라우저** — 사이드바 탭에서 프로젝트별 `날짜-요약-uuid` 트리로 열람(책=시스템 브라우저, 요약/지식=peek 뷰어). 저장 위치는 중앙 기본 + 설정 변경.
+  - **아카이브 브라우저** — 사이드바 탭에서 프로젝트별 `날짜-요약-uuid` 트리로 열람(책=시스템 브라우저, 요약/지식=뷰어 탭). 저장 위치는 중앙 기본 + 설정 변경.
   - **재시작 세션 재개** — 안정 UUID로 `--resume`/`--session-id`(대화 없어도 동일 세션 유지). 새 태스크 = 순수 새 세션(체인 없음 — 맥락은 아카이브가 담당).
-- **에디터 / 뷰어** — CodeMirror 6. 트리 키보드 네비 + peek 뷰어(Enter/↑↓/Esc, Ctrl+E 에디터), dockview 패널 편집·저장(Ctrl+S, 원자적 write). 디스크 리로드(폴링 + ↻).
-- **Git 패널 (사이드바 빌트인)** — 상태/스테이지/커밋, 로컬·원격 브랜치 전환·생성·삭제, merge·fetch·pull·push·stash·tag, **머지 충돌 해결**(내것/상대/인라인 편집), **멀티레인 커밋 그래프**(정렬), diff 뷰어, **worktree**.
+- **에디터 / 뷰어** — CodeMirror 6. dockview 패널 편집·저장(Ctrl+S, 원자적 write). 디스크 리로드(폴링 + ↻).
+  - **뷰어 탭** — 트리·전역 검색·아카이브·커밋 파일 목록에서 연 파일은 화면을 덮지 않고 **그 표면의 dock 에 읽기 전용 탭**으로 열린다(개발 모드면 개발 화면 안에). 훑는 동안은 **미리보기 탭 하나**를 재사용하고(제목 기울임 · 트리 `↑↓` 를 따라감), 탭을 더블클릭하면 고정 탭이 된다. 트리에서 `Enter`/`Ctrl+→` = 열고 포커스 이동 · `Ctrl+E` = 에디터 탭으로 넘기고 뷰어 탭은 닫음 · `Esc` = 미리보기는 닫고 트리로, 고정 탭은 닫지 않고 포커스만(`Ctrl+←` 도 포커스만). 재시작 뒤에는 고정 탭만 복원된다. OS 에서 끌어다 놓은 파일은 파일마다 고정 탭(본문은 메모리에만 있어 재시작 뒤엔 닫힌다).
+  - **JSON 뷰모드** — `.json` 은 2칸 들여쓰기로 펼쳐 객체·배열을 접을 수 있게 보이고(파일은 안 바뀐다) `v` 로 원문과 바꾼다. JSON 으로 읽을 수 없거나 들여쓴 결과가 30,000줄을 넘으면 원문과 사유 한 줄을, 다시 쓰면 숫자·이스케이프·중복 키 등의 표기가 원문과 달라지는 파일이면 그렇다고 알린다.
+- **Git 패널 (사이드바 빌트인)** — 상태/스테이지/커밋, 로컬·원격 브랜치 전환·생성·삭제, merge·fetch·pull·push·stash·tag, **머지 충돌 해결**(내것/상대/인라인 편집), **멀티레인 커밋 그래프**(정렬), 파일별 diff(staged/unstaged 구분 — 아래 변경 리뷰의 diff 뷰), **worktree**.
+- **변경 리뷰 (줄 단위 diff)** — 바뀐 파일(또는 수정 조각)을 왼쪽 목록 + 오른쪽 diff 로 넘겨 보는 **리뷰 탭**(활성 그룹의 오른쪽 분할 · 같은 변경이면 열린 탭 재사용). 비교는 읽기 전용 git 명령만 쓴다.
+  - **diff 뷰** — 줄 단위 비교 + 문법 강조, `[한 줄|좌우]` 전환(기본 한 줄, 선택 기억), 안 바뀐 구간 접기, `↑`/`↓` 이전·다음 변경.
+  - **다섯 범위와 여는 곳** — 미커밋 전체(Git 패널 "변경 리뷰" — HEAD ↔ 작업트리) · 커밋 하나(커밋 우클릭·커밋 파일 사이드바 "커밋 리뷰" — 🤖 리뷰도 같은 탭) · 브랜치(브랜치 줄 "기준 대비 리뷰" — `origin/HEAD`(없으면 `main`)와의 공통 조상 ↔ HEAD, 현재 브랜치를 따라가는 탭) · 타임라인 수정 항목 하나 · 한 턴의 수정 전체(그 턴이 띄운 서브에이전트의 수정 포함) — 뒤의 둘은 타임라인 항목 줄·턴 머리의 `diff` 버튼.
+  - **타임라인 범위는 수정 조각 비교** — 파일 전체가 아니라 그 수정이 바꾼 부분만 보이고, 줄 번호는 파일의 줄이 아니다. Write 는 이전 내용 기록이 없어 빈 왼쪽과 견준다. 파일 전체 맥락은 미커밋 리뷰에서.
+  - **"이 변경에 대해 묻기"** — 보고 있는 변경(줄을 선택하면 "선택한 줄에 대해 묻기")의 참조(변경 id · 파일:줄 · 바뀐 내용 발췌)를 세션 입력창에 **채우기만** 하고, 전송은 사용자가 한다. 대상은 타임라인 변경이면 그 변경을 만든 세션(닫혀 있으면 "이어서 열기"), git 변경이면 이 표면에 열린 그 저장소의 Claude 세션(여럿이면 고르게 한다).
+  - **그리지 못하면 말한다** — 이진 파일 · 5MB 를 넘는 파일 · 줄 끝(CRLF/LF)만 다른 경우 · 한쪽이 30,000줄을 넘는 경우는 빈 diff 대신 그 사실을 문장으로 보인다.
 - **의존성 그래프 (사이드바 graph 탭)** — 프로젝트의 의존성 그래프를 `claude`(opus) 1회 호출로 생성 → `<archive_root>/<project>/graph/{json,html}`에 저장 → **자기완결 HTML**(순수 인라인 SVG·외부 의존 0·XSS-safe) 뷰어를 시스템 브라우저로. 생성은 `--add-dir`로 프로젝트를 탐색하되 cwd는 `/tmp` 스크래치(아카이브와 동일 — 백필 루프 차단), UI 논블로킹. **git_roots 계층**(하위 저장소를 품은 상위=하위 서브그래프 통합, sub-project별 group 색상). **`.claude` 마커 폴더**만 대상으로 하는 폴더별 on-demand 생성(필요한 곳에서만).
 - **스터디 모드** — 두 폴더를 좌우로 동시 탐색/비교: `[좌SB][좌뷰어][우뷰어][우SB]` + 하단 단일 Claude 세션(질문·고민 기록).
   - 측별 뷰어/에디터 모드, 멀티탭(+▾오버플로), 마우스 없는 동선(Ctrl=칼럼/Alt=탭/트리 키보드), 마크다운·이미지·PDF(pdf.js) 렌더, 영속.
@@ -61,7 +69,8 @@ multi-terminal/
 │   └── src/commands/        #   claude·archive·git·graph·files·ssh·terminal·remote
 ├── src/                     # React 프론트
 │   ├── components/          #   ClaudeTermPanel(터미널+타임라인)·ArchivePanel·GitPanel·
-│   │                        #   GraphPanel·RemoteHostPanel·DevView·StudyView·MainArea(dockview)…
+│   │                        #   GraphPanel·RemoteHostPanel·DevView·StudyView·MainArea(dockview)·
+│   │                        #   ViewerPanel(뷰어 탭)·diff/(ReviewPanel 리뷰 탭·DiffView)…
 │   └── state/               #   zustand store·claudeStatus(배지)·layerRouting·
 │                            #   remoteHosts/remoteHostData(원격)·autoFetch(회수 원시)
 └── scripts/css-audit.mjs    # CSS 가드 (z토큰·flex·네임스페이스)
@@ -188,7 +197,7 @@ exec ③ 양방향 "cwcd attach <epoch>:<key>"  ─▶ 임베드 터미널
 | 셸/런타임 | Tauri 2 (Rust) |
 | 프론트 | React + TypeScript + Vite |
 | 터미널 | @xterm/xterm + PTY |
-| 에디터/뷰어 | CodeMirror 6 |
+| 에디터/뷰어 | CodeMirror 6 (+ `@codemirror/merge` — diff 뷰) |
 | 패널 | dockview-react |
 | 레이아웃 | react-resizable-panels |
 | 문서 렌더 | marked + DOMPurify, pdfjs-dist |

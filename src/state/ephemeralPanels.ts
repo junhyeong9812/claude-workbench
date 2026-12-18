@@ -1,6 +1,7 @@
 /**
- * **단발성 패널** 공통 규칙 — 지금은 두 종류가 있다: 우측 타임라인 peek
- * (`state/timelinePeek`)와 프롬프트 정리 세션(`state/promptRefine`).
+ * **단발성 패널** 공통 규칙 — 지금은 네 종류가 있다: 우측 타임라인 peek
+ * (`state/timelinePeek`)와 프롬프트 정리 세션(`state/promptRefine`), 그리고 뷰어 탭
+ * (`state/viewerPanels`)의 **미리보기 탭**과 **OS 드롭 탭**.
  *
  * 둘은 수명 계약을 공유하지만 **소유물이 다르다**. peek는 읽기 전용 뷰라 언제든
  * 버려도 잃을 게 없고, 정리 세션은 살아 있는 PTY와 사용자가 대화로 쌓은 초안을
@@ -17,16 +18,27 @@
  *   된다 — timelinePeek 참조). 정리 세션은 **전송만 취소한다**(리뷰 #12): 옮길 수
  *   없다는 이유로 사용자가 대화로 쌓은 초안을 파기하는 건 과한 대가다. 드래그가
  *   무시되고 패널은 제자리에 남는다.
+ *
+ * 뷰어 탭의 두 종류:
+ * - **미리보기 탭** — 훑는 동안 내용이 바뀌는 임시 탭이라 복원하지 않는다(고정 탭만
+ *   복원한다). 다른 창으로 끌어 옮기면 **그 자리에서 고정 탭이 되어** 옮겨간다 —
+ *   옮기는 것은 남겨 두겠다는 뜻이고, 받는 창의 미리보기 탭과 둘이 되지도 않는다.
+ * - **OS 드롭 탭** — 본문이 이 창의 메모리에만 있다(레이아웃에 싣지 않는다). 그래서
+ *   복원 때 본문이 남아 있으면(프로젝트 탭 왕복) 그대로 두고, 없으면(재시작) 닫는다.
+ *   다른 창은 그 메모리를 못 보므로 전송은 취소된다(정리 세션처럼 제자리에 남는다).
  */
 import { closePanelSession } from "./panelSession";
 import { isPeekParams } from "./timelinePeek";
 import { isRefineParams } from "./promptRefine";
+import { droppedPresent, isDroppedParams, isPreviewParams, pinViewer } from "./viewerPanels";
 
 /** 단발성 패널의 종류 — 규칙이 갈리는 축. 단발성이 아니면 null. */
-export type EphemeralKind = "peek" | "refine";
+export type EphemeralKind = "peek" | "refine" | "preview" | "dropped";
 export function ephemeralKindOf(params: unknown): EphemeralKind | null {
   if (isPeekParams(params)) return "peek";
   if (isRefineParams(params)) return "refine";
+  if (isPreviewParams(params)) return "preview";
+  if (isDroppedParams(params)) return "dropped";
   return null;
 }
 
@@ -38,14 +50,19 @@ export function isEphemeralParams(params: unknown): boolean {
 /**
  * 단발성 패널의 창 간 이동을 막는다 — 반환 true = 전송 중단.
  *
- * peek는 닫고, 정리 세션은 **닫지 않고 취소만** 한다(모듈 주석 참조).
+ * peek는 닫고, 정리 세션·드롭 탭은 **닫지 않고 취소만** 한다. 미리보기 탭은 막지 않고
+ * 고정 탭으로 바꿔 보낸다(모듈 주석 참조).
  */
 export function closeIfEphemeralPanel(panel: {
   params?: unknown;
-  api: { close(): void };
+  api: { close(): void; updateParameters?(params: Record<string, unknown>): void };
 }): boolean {
   const kind = ephemeralKindOf(panel.params);
   if (kind === null) return false;
+  if (kind === "preview") {
+    if (panel.api.updateParameters) pinViewer({ updateParameters: panel.api.updateParameters.bind(panel.api) });
+    return false;
+  }
   if (kind === "peek") panel.api.close();
   return true;
 }
@@ -88,6 +105,7 @@ export function closeEphemeralPanels(
   for (const p of [...dock.panels]) {
     const kind = ephemeralKindOf(p.params);
     if (kind === null) continue;
+    if (kind === "dropped" && droppedPresent(p.params)) continue;
     if (kind === "refine") detach(p.params);
     p.api.close();
     n++;

@@ -59,6 +59,23 @@ describe("shouldFlipToIntegrated (B4 — symmetric auto-flip for view-row reques
   it("does not flip in integrated mode (nothing to flip)", () => {
     expect(shouldFlipToIntegrated("integrated", A, A)).toBe(false);
   });
+  it("a diff (addressed by repository) flips for the active project's repository — its root above it, or a repo nested in it", () => {
+    // The Git panel's review buttons name the repository root (a project in a
+    // repo's subfolder), the file diff of a nested repo names that repo.
+    expect(shouldFlipToIntegrated("dev", "/repo", "/repo/a", "repo")).toBe(true);
+    expect(shouldFlipToIntegrated("dev", "/repo/a/vendor/lib", "/repo/a", "repo")).toBe(true);
+  });
+  it("a diff does not flip for an unrelated folder that only shares a name prefix", () => {
+    expect(shouldFlipToIntegrated("dev", "/repo/a2", "/repo/a", "repo")).toBe(false);
+    expect(shouldFlipToIntegrated("dev", "/repo/b", "/repo/a", "repo")).toBe(false);
+  });
+  it("a session open / run (addressed by project) for another project inside the active one does not flip", () => {
+    // /repo/apps/other is its own project (or a worktree folder kept in the repo) —
+    // the project the user works on in dev mode stays in dev mode.
+    expect(shouldFlipToIntegrated("dev", "/repo/apps/other", "/repo")).toBe(false);
+    expect(shouldFlipToIntegrated("dev", "/repo", "/repo/apps/other")).toBe(false);
+    expect(shouldFlipToIntegrated("dev", "/repo", "/repo")).toBe(true);
+  });
   it("does not flip with no request project or no active project", () => {
     expect(shouldFlipToIntegrated("dev", null, A)).toBe(false);
     expect(shouldFlipToIntegrated("dev", undefined, A)).toBe(false);

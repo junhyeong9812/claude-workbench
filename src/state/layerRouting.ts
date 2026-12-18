@@ -20,6 +20,8 @@
 //     or hidden. So devReview is NOT front-gated; the project's DevView consumes
 //     it (queued) regardless of the visible layer.
 
+import { sameRepo } from "../utils/path";
+
 export type MainLayerMode = "integrated" | "dev";
 
 /** Which layer is in front for `activeProject`. Absent from the (sparse) map —
@@ -115,11 +117,18 @@ export function nextDevReviewAction(
  * otherwise the panel would open behind the dev layer (invisible). A request for
  * a DIFFERENT project must NOT flip the active project's layer (it stays pending
  * for that project's own consumer), and in integrated mode there is nothing to
- * flip. `requestProject` is the request's project basis (diff uses its `cwd`). */
+ * flip. `requestPath` is the request's address: by default a project (claudeOpen·
+ * run — the same project only; another project inside it, such as a worktree folder
+ * kept in the repo, is a different project), or with `by: "repo"` a repository
+ * (diff's `cwd` — the Git panel names the repository root above a project in its
+ * subfolder, or a repo nested in the project: one inside the other counts, `sameRepo`). */
 export function shouldFlipToIntegrated(
   mode: MainLayerMode,
-  requestProject: string | null | undefined,
+  requestPath: string | null | undefined,
   activeProject: string | null,
+  by: "project" | "repo" = "project",
 ): boolean {
-  return mode === "dev" && requestProject != null && requestProject === activeProject;
+  if (mode !== "dev" || requestPath == null || activeProject == null) return false;
+  return by === "repo" ? sameRepo(activeProject, requestPath) : requestPath === activeProject;
 }
+

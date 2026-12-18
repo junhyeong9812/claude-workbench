@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveVisibleDual } from "./dualSurface";
+import { resolveVisibleDual, visibleActiveSurface } from "./dualSurface";
 
 const P = ["/a", "/b", "/c"];
 
@@ -19,5 +19,14 @@ describe("resolveVisibleDual", () => {
   });
   it("dual 없음 → null", () => {
     expect(resolveVisibleDual(null, "/a", P)).toBeNull();
+  });
+});
+
+describe("visibleActiveSurface — the surface the search (and the sidebar) follow", () => {
+  it("the secondary surface only while it is the active one and on screen; otherwise the primary", () => {
+    expect(visibleActiveSurface("secondary", "/q")).toBe("secondary");
+    expect(visibleActiveSurface("secondary", null)).toBe("primary"); // closed / hidden overlap
+    expect(visibleActiveSurface("primary", "/q")).toBe("primary");
+    expect(visibleActiveSurface("primary", null)).toBe("primary");
   });
 });

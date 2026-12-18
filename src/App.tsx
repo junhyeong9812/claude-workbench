@@ -23,9 +23,7 @@ import { RemoteHostPanel } from "./components/RemoteHostPanel";
 import { GraphPanel } from "./components/GraphPanel";
 import { MainArea } from "./components/MainArea";
 import { DevView } from "./components/DevView";
-import { FilePeekViewer } from "./components/FilePeekViewer";
 import { CommitFilesSidebar } from "./components/CommitFilesSidebar";
-import { CommitFileView } from "./components/CommitFileView";
 import { TermSettingsButton, TermSettingsLayer } from "./components/TermSettingsButton";
 import { SearchPanel } from "./components/SearchPanel";
 import { RunMenu } from "./components/RunMenu";
@@ -35,16 +33,11 @@ import { CollapsibleControls, CollapsibleSeg } from "./components/CollapsibleCon
 import { StudyView } from "./components/StudyView";
 import { PopoutWorkbench } from "./components/PopoutWorkbench";
 import { DropZoneWindow } from "./components/DropZoneWindow";
-import {
-  classifyDrops,
-  decodeStrict,
-  DROP_MAX_BYTES,
-  DROP_MAX_FILES,
-  type DroppedFileView,
-} from "./components/droppedFiles";
+import { installWorkareaDrop } from "./components/workareaDrop";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getAllWindows } from "@tauri-apps/api/window";
 import { useAppStore } from "./state/store";
+import { fileViewerRequest } from "./state/viewerPanels";
 import {
   useClaudeStatus,
   attentionUuids,
@@ -54,7 +47,7 @@ import {
 import { initClaudeStatusGlobal } from "./state/claudeStatusGlobal";
 import { initNotify } from "./state/notify";
 import { resolveLayerMode, devLayerMounted, shouldFlipToIntegrated } from "./state/layerRouting";
-import { resolveVisibleDual } from "./state/dualSurface";
+import { resolveVisibleDual, visibleActiveSurface } from "./state/dualSurface";
 import { SurfaceProvider } from "./state/surfaceContext";
 import { surfaceLayout, placementForZone } from "./state/surfaceTree";
 import { SurfaceShell } from "./components/SurfaceShell";
@@ -226,13 +219,9 @@ function AppMain() {
   // 프로젝트는 아래 activeSurfaceProject 파생값으로 노출한다.
   const activeSurfaceId = useAppStore((s) => s.activeSurfaceId);
   const setActiveSurface = useAppStore((s) => s.setActiveSurface);
-  const peekFile = useAppStore((s) => s.peekFile);
-  const peekLine = useAppStore((s) => s.peekLine);
-  const setPeekFile = useAppStore((s) => s.setPeekFile);
+  const requestViewer = useAppStore((s) => s.requestViewer);
   const [searchOpen, setSearchOpen] = useState(false);
   const gitHistory = useAppStore((s) => s.gitHistory);
-  const gitHistoryFile = useAppStore((s) => s.gitHistoryFile);
-  const closeGitHistoryFile = useAppStore((s) => s.closeGitHistoryFile);
 
   const treePanelRef = useRef<ImperativePanelHandle>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -260,23 +249,14 @@ function AppMain() {
   // 값을 읽어 활성 표면을 반영한다(라우팅 아님 — 요청/새 세션/실행/메모는 항상
   // primary=activeProject로 발행). 활성=secondary이고 우측 표면이 실제 보일 때만 그
   // 프로젝트, 그 외(닫힘/hydration 전/겹침 숨김)엔 primary 폴백(유령 프로젝트 방지).
-  const activeSurfaceProject =
-    activeSurfaceId === "secondary" && visibleDual ? visibleDual : activeProject;
+  const activeSurface = visibleActiveSurface(activeSurfaceId, visibleDual);
+  const activeSurfaceProject = activeSurface === "secondary" ? visibleDual : activeProject;
   // P3'(리뷰): dual 정리 이펙트 **전부 제거**. 멤버십은 이제 store가 정본으로
   // 관리한다 — ① 동일-프로젝트 겹침은 위 렌더 가드가 비파괴적으로 숨기고(트리
   // 멤버십 보존 → P4' alias 전환 안전), ② 닫힌 프로젝트 정리는 closeProject의
   // zustand 갱신 안(마지막 프로젝트 close 포함)과 init() hydration 후 1회
   // 정합화가 담당한다(예전 projects.length>0 이펙트가 마지막 프로젝트 close 시
   // 정리를 건너뛰어 잔존시키던 FD 버그 제거).
-  // 작업 영역에 드롭된 OS 파일들의 메모리 뷰 (workarea-drop-view — 완전 읽기
-  // 전용, 디스크에 아무것도 쓰지 않음). 첫 파일 활성 + 탭 전환.
-  const [droppedPeek, setDroppedPeek] = useState<{
-    files: DroppedFileView[];
-    active: number;
-  } | null>(null);
-  // 드롭 처리 직렬화 — 연속 드롭이 겹쳐 절반 상태를 만들지 않게.
-  const dropBusyRef = useRef(false);
-
   // ── 프로젝트 탭 → 화면 가장자리 드롭 분할 (멀티프로젝트 P6) ──────────────
   // 프로젝트 탭 드래그(PROJECT_DRAG_MIME)를 작업 영역(.pane-main) 가장자리에
   // 떨구면 그 방향으로 부 표면을 연다. 존 계산은 sessionDropZone의 순수 헬퍼
@@ -374,109 +354,9 @@ function AppMain() {
     };
   }, []);
 
-  // P3: droppedPeek 이미지의 objectURL 수명 관리 — 뷰가 교체/닫힐 때 이전
-  // URL들을 revoke(누수 방지). 표시 중 URL은 절대 revoke하지 않는다(집합
-  // 차이만 해제 — 조기 revoke 금지 불변식).
-  const droppedUrlsRef = useRef<string[]>([]);
-  useEffect(() => {
-    const current = (droppedPeek?.files ?? [])
-      .map((f) => f.imageUrl)
-      .filter((u): u is string => !!u && u.startsWith("blob:"));
-    for (const u of droppedUrlsRef.current) {
-      if (!current.includes(u)) URL.revokeObjectURL(u);
-    }
-    droppedUrlsRef.current = current;
-  }, [droppedPeek]);
-  // 언마운트(팝아웃 창 닫힘 등) 시 잔여 revoke — 위 diff effect에 cleanup을
-  // 달면 매 실행 전에 표시 중 URL을 조기 revoke하므로 mount-only로 분리(리뷰).
-  useEffect(
-    () => () => {
-      for (const u of droppedUrlsRef.current) URL.revokeObjectURL(u);
-      droppedUrlsRef.current = [];
-    },
-    [],
-  );
-
-  // 상호 배타(리뷰 W5): 경로 peek이 어떤 경로(트리 클릭·검색 점프)로든 열리면
-  // 드롭 peek을 닫는다 — 오버레이 이중 적층 방지. (역방향은 드롭 처리부의
-  // setPeekFile(null)이 담당.)
-  useEffect(() => {
-    if (peekFile != null) setDroppedPeek(null);
-  }, [peekFile]);
-
-  // ①전역 네비게이션 가드: OS 파일 드래그가 앱 어디에 떨어져도 웹뷰가 그
-  // 파일로 이동해버리는 기본 동작을 막는다. `Files` 타입에만 개입 — 앱 내부
-  // HTML5 드래그(트리 DnD·탭 정렬·창 분리)는 Files가 없어 무관 (spec §2).
-  // ②작업 영역(.pane-main) 드롭 수집: 내용을 읽어 peek 뷰어로 연다.
-  useEffect(() => {
-    const isFileDrag = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
-    const guard = (e: DragEvent) => {
-      if (isFileDrag(e)) e.preventDefault();
-    };
-    const onDrop = (e: DragEvent) => {
-      if (!isFileDrag(e)) return;
-      e.preventDefault();
-      const pane = document.querySelector(".pane-main");
-      if (!pane || !(e.target instanceof Node) || !pane.contains(e.target)) return;
-      const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length === 0) return;
-      if (dropBusyRef.current) {
-        alert("이전 드롭을 처리하는 중입니다 — 잠시 후 다시 시도하세요."); // 무음 폐기 금지 (리뷰 W3)
-        return;
-      }
-      dropBusyRef.current = true;
-      void (async () => {
-        try {
-          const plans = classifyDrops(files.map((f) => ({ name: f.name, size: f.size })));
-          const notes: string[] = [];
-          const loaded: DroppedFileView[] = [];
-          for (let i = 0; i < files.length; i++) {
-            const f = files[i];
-            const kind = plans[i].kind;
-            if (kind === "too-large") {
-              notes.push(`${f.name}: ${DROP_MAX_BYTES / 1024 / 1024}MB 초과 — 건너뜀`);
-              continue;
-            }
-            if (kind === "over-limit") {
-              notes.push(`${f.name}: 한 번에 최대 ${DROP_MAX_FILES}개 — 건너뜀`);
-              continue;
-            }
-            try {
-              if (kind === "image") {
-                // P3: base64 data URL(파일 크기 ×1.33이 상태에 상주 — 최대
-                // 수십 MB) 대신 objectURL — Blob은 브라우저가 관리, 뷰가
-                // 바뀔 때 revoke(아래 effect)로 즉시 해제.
-                loaded.push({ name: f.name, imageUrl: URL.createObjectURL(f) });
-              } else {
-                // 엄격 디코드 — File.text()는 바이너리도 조용히 치환해버린다 (리뷰 W1).
-                const text = decodeStrict(await f.arrayBuffer());
-                if (text == null) {
-                  notes.push(`${f.name}: 텍스트로 표시할 수 없는 파일 — 건너뜀`);
-                  continue;
-                }
-                loaded.push({ name: f.name, text });
-              }
-            } catch {
-              notes.push(`${f.name}: 읽기 실패`);
-            }
-          }
-          if (loaded.length > 0) {
-            useAppStore.getState().setPeekFile(null); // 경로 기반 peek과 겹치지 않게
-            setDroppedPeek({ files: loaded, active: 0 });
-          }
-          if (notes.length > 0) alert(notes.join("\n"));
-        } finally {
-          dropBusyRef.current = false; // 예기치 못한 throw에도 영구 잠금 금지 (리뷰 W3)
-        }
-      })();
-    };
-    window.addEventListener("dragover", guard);
-    window.addEventListener("drop", onDrop);
-    return () => {
-      window.removeEventListener("dragover", guard);
-      window.removeEventListener("drop", onDrop);
-    };
-  }, []);
+  // OS 파일 드롭: 웹뷰가 그 파일로 이동하지 않게 막고, 작업 영역에 떨군 파일은 떨군
+  // 표면의 고정 뷰어 탭으로 연다(workareaDrop).
+  useEffect(() => installWorkareaDrop(), []);
   // 사이드바 뷰(분할 여부 + 탭 3종) — 규칙·검증 파서는 state/sidebarView.ts,
   // 비율은 PanelGroup autoSaveId="sidebar-vert"가 담당한다.
   const [sidebarView, setSidebarView] = useState<SidebarView>(loadSidebarView);
@@ -527,12 +407,13 @@ function AppMain() {
   const devMounted = !!activeProject && devLayerMounted(layerMode, devVisited);
 
   // Symmetric auto-flip (B4): while the dev layer is in front, a VIEW-ROW request
-  // (diff·claudeOpen·run) for the ACTIVE project would otherwise open behind the
-  // dev layer (invisible). Flip that project back to integrated so the front
+  // (diff·claudeOpen·run) for the ACTIVE project (a diff: its repository — the Git
+  // panel names the repo root) would otherwise open behind the dev layer (invisible). Flip that project back to integrated so the front
   // integrated consumer renders it immediately (the consumers re-evaluate on the
   // layerMode change). A request for a different project stays pending for its own
   // consumer. devReview is a SESSION-ROW request and is intentionally NOT flipped
   // (DevView consumes it whether front or hidden — layerRouting docstring).
+  // (뷰어 요청은 넘기지 않는다 — 개발 레이어가 앞이면 DevView 가 자기 dock 에 뷰어 탭을 연다.)
   const diffRequest = useAppStore((s) => s.diffRequest);
   const claudeOpenRequest = useAppStore((s) => s.claudeOpenRequest);
   const runRequest = useAppStore((s) => s.runRequest);
@@ -541,7 +422,7 @@ function AppMain() {
     const flip = () => useAppStore.getState().setProjectMode(activeProject, "integrated");
     // P5 F1: 자동-flip은 **주 표면(primary)** 슬롯만 본다 — dev 레이어는 주 표면
     // 전용이고 부 표면은 integrated 고정이라 flip 대상이 아니다.
-    if (shouldFlipToIntegrated(layerMode, diffRequest.primary?.cwd, activeProject)) return flip();
+    if (shouldFlipToIntegrated(layerMode, diffRequest.primary?.cwd, activeProject, "repo")) return flip();
     if (shouldFlipToIntegrated(layerMode, claudeOpenRequest.primary?.project, activeProject)) return flip();
     if (shouldFlipToIntegrated(layerMode, runRequest.primary?.project, activeProject)) return flip();
   }, [diffRequest, claudeOpenRequest, runRequest, layerMode, activeProject]);
@@ -1317,37 +1198,6 @@ function AppMain() {
               <DevView key={activeProject} project={activeProject} />
             </div>
           )}
-          {peekFile && (
-            <FilePeekViewer
-              path={peekFile}
-              line={peekLine ?? undefined}
-              onClose={() => setPeekFile(null)}
-            />
-          )}
-          {droppedPeek && (
-            <FilePeekViewer
-              memory={droppedPeek.files[droppedPeek.active]}
-              tabs={
-                droppedPeek.files.length > 1
-                  ? {
-                      names: droppedPeek.files.map((f) => f.name),
-                      active: droppedPeek.active,
-                      onSelect: (i) =>
-                        setDroppedPeek((prev) => (prev ? { ...prev, active: i } : prev)),
-                    }
-                  : undefined
-              }
-              onClose={() => setDroppedPeek(null)}
-            />
-          )}
-          {gitHistoryFile && (
-            <CommitFileView
-              root={gitHistoryFile.root}
-              commit={gitHistoryFile.commit}
-              path={gitHistoryFile.path}
-              onClose={closeGitHistoryFile}
-            />
-          )}
           {/* P6 드롭 프리뷰 — 떨굴 방향의 반쪽을 하이라이트(zoneHighlight 재사용,
               host-로컬 좌표). center는 렌더 안 함(분할 아님). */}
           {projDrop && projDrop.zone !== "center" && (
@@ -1376,7 +1226,8 @@ function AppMain() {
           root={activeSurfaceProject}
           onClose={() => setSearchOpen(false)}
           onOpen={(path, line) => {
-            setPeekFile(path, line);
+            // 검색한 표면(활성 표면)의 미리보기 탭에 연다 — 검색 루트와 같은 표면.
+            requestViewer(fileViewerRequest(path, { line }), activeSurface);
             setSearchOpen(false);
           }}
         />

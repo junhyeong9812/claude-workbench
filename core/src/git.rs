@@ -22,8 +22,9 @@ pub use branch::{
     unstage, Branches,
 };
 pub use history::{
-    commit_file_content, commit_file_diff, commit_files, commit_message, diff, head_message, log,
-    show, Commit, CommitFile,
+    commit_file_content, commit_file_diff, commit_files, commit_message, compare_file,
+    compare_files, compare_head, diff, head_message, log, show, BaseRef, Commit, CommitFile, CompareFile,
+    CompareList, ComparePair, CompareRev, CompareTarget, FileSide,
 };
 pub use rewrite::{
     backup_ref, reset_to, revert, revert_abort, revert_continue, reword, reword_past, uncommit,

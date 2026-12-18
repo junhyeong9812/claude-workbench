@@ -268,6 +268,12 @@ export function GitPanel() {
       .sort((a, b) => b.path.length - a.path.length)[0];
   const curBranch =
     selectedRoot === null ? (status?.branch ?? enclosingRoot?.branch ?? "") : (enclosingRoot?.branch ?? "");
+  // The repository root for review ids (spec §0 `worktree:<root>`): a project in
+  // a repo's subfolder must not name the same change by its folder. Unknown until
+  // the root scan answers (or if it failed) — then the review buttons stay off
+  // rather than open a tab under a different id.
+  const repoRoot = selectedRoot ?? enclosingRoot?.path ?? null;
+  const noRootTitle = "저장소 루트를 아직 모릅니다(git 루트 확인 중이거나 실패) — 잠시 뒤 다시 시도하세요";
 
   // Build a folder tree from the nested roots' relative paths: intermediate path
   // segments become structural folder nodes, the final segment a selectable repo
@@ -527,6 +533,19 @@ export function GitPanel() {
             >
               merge
             </button>
+            <button
+              className="git-btn"
+              title={
+                repoRoot
+                  ? "기준 브랜치 대비 리뷰 — 원격 기본 브랜치(없으면 main)와의 공통 조상 ↔ HEAD 의 바뀐 파일을 한 탭에서"
+                  : noRootTitle
+              }
+              aria-label="기준 브랜치 대비 리뷰"
+              disabled={!repoRoot}
+              onClick={() => repoRoot && requestDiff({ title: "브랜치 리뷰", cwd: repoRoot, scope: { kind: "branch" } }, surfaceId)}
+            >
+              기준 대비 리뷰
+            </button>
           </div>
 
           {/* ② 추적 상태 — 남는 폭을 먹어 오른쪽 그룹들을 끝으로 미는 스페이서 겸용 */}
@@ -621,8 +640,19 @@ export function GitPanel() {
             </button>
           </div>
 
-          {/* ⑤ 보기 — 목록 형태(seg 2택) · 최신 커밋 · 새로고침 */}
+          {/* ⑤ 보기 — 변경 리뷰 · 목록 형태(seg 2택) · 최신 커밋 · 새로고침 */}
           <div className="git-group">
+            <button
+              className="git-btn"
+              title={
+                repoRoot ? "변경 전체 리뷰 — 커밋하지 않은 변경(HEAD ↔ 작업트리)의 바뀐 파일을 한 탭에서" : noRootTitle
+              }
+              aria-label="변경 전체 리뷰"
+              disabled={!repoRoot}
+              onClick={() => repoRoot && requestDiff({ title: "변경 리뷰", cwd: repoRoot, scope: { kind: "worktree" } }, surfaceId)}
+            >
+              변경 리뷰
+            </button>
             {/* aria-pressed 토글 묶음(.seg idiom) — tablist가 아니다(사이드바 seg와 동일 근거). */}
             <div className="seg git-seg" role="group" aria-label="변경 목록 보기 형태">
               <button
@@ -651,7 +681,7 @@ export function GitPanel() {
               disabled={!commits[0]}
               title="최신 커밋의 변경 파일 보기"
               aria-label="최신 커밋의 변경 파일 보기"
-              onClick={() => cwd && commits[0] && openGitHistory(cwd, commits[0].hash)}
+              onClick={() => cwd && commits[0] && openGitHistory(repoRoot ?? cwd, commits[0].hash, surfaceId, repoRoot != null)}
             >
               📜
             </button>
@@ -729,6 +759,7 @@ export function GitPanel() {
                         cwd: cwd as string,
                         path: c.path,
                         staged: false,
+                        conflict: true,
                       }, surfaceId)
                     }
                   >
@@ -882,7 +913,7 @@ export function GitPanel() {
                   key={c.hash}
                   className="git-commit-row-g git-clickable"
                   title={`${c.short} · ${c.author} · ${c.date}\n(클릭: 변경 파일 · 우클릭: 제어)`}
-                  onClick={() => cwd && openGitHistory(cwd, c.hash)}
+                  onClick={() => cwd && openGitHistory(repoRoot ?? cwd, c.hash, surfaceId, repoRoot != null)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     // Clamp so the menu can't open off-screen (codex).
@@ -936,6 +967,24 @@ export function GitPanel() {
             <div className="git-ctx-title" title={ctxMenu.commit.subject}>
               {ctxMenu.commit.short} {ctxMenu.commit.subject}
             </div>
+            <button
+              className="git-ctx-item"
+              role="menuitem"
+              disabled={!repoRoot}
+              title={repoRoot ? undefined : noRootTitle}
+              onClick={() => {
+                const c = ctxMenu.commit;
+                setCtxMenu(null);
+                if (!repoRoot) return;
+                requestDiff(
+                  { title: `커밋 ${c.hash.slice(0, 8)}`, cwd: repoRoot, scope: { kind: "commit", hash: c.hash } },
+                  surfaceId,
+                );
+              }}
+            >
+              커밋 리뷰
+            </button>
+            <div className="git-ctx-sep" />
             {ctxMenu.commit.refs
               .split(", ")
               .some((r) => r === "HEAD" || r.startsWith("HEAD -> ")) && (

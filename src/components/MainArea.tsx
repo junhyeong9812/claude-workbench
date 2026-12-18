@@ -9,6 +9,8 @@ import { resolveCloseRequest } from "./sessionClose";
 import { CloseSessionModal } from "./CloseSessionModal";
 import { emit, listen } from "@tauri-apps/api/event";
 import { useAppStore } from "../state/store";
+import { openDiffPanel } from "../state/diffPanels";
+import { focusViewer, forgetDropped, openViewer } from "../state/viewerPanels";
 import { useSurfaceProject, useSurfaceId } from "../state/surfaceContext";
 import { useClaudeUi } from "../state/claudeUi";
 import { recallArea, forgetArea, type PanelArea } from "../state/panelFocus";
@@ -18,6 +20,7 @@ import { installDragOut, movePanelToNewWindow } from "../state/windowTransfer";
 import {
   findPanelById,
   findSessionPanel,
+  findDevSessionPanel,
   registerSurface,
   unregisterSurface,
 } from "../state/surfaceRegistry";
@@ -115,6 +118,8 @@ export function MainArea({
   const requestEditorOpen = useAppStore((s) => s.requestEditorOpen);
   const diffRequest = useAppStore((s) => s.diffRequest);
   const requestDiff = useAppStore((s) => s.requestDiff);
+  const viewerRequest = useAppStore((s) => s.viewerRequest);
+  const requestViewer = useAppStore((s) => s.requestViewer);
   const claudeOpenRequest = useAppStore((s) => s.claudeOpenRequest);
   const requestClaudeOpen = useAppStore((s) => s.requestClaudeOpen);
   const codexOpenRequest = useAppStore((s) => s.codexOpenRequest);
@@ -202,6 +207,9 @@ export function MainArea({
     api.onDidRemovePanel((panel) => {
       // Drop this panel's remembered focus area (closed for good — not a switch).
       forgetArea(panel.id);
+      // A closed drop tab lets go of its in-memory content (a drop tab never
+      // transfers, so this removal is always a real close).
+      forgetDropped(panel.params);
       const params = panel.params as { kind?: string; sessionId?: number } | undefined;
       if (typeof params?.sessionId !== "number") return;
       // A *transfer* to another window removes the panel here but the session must
@@ -384,7 +392,7 @@ export function MainArea({
     return id;
   };
 
-  // Open a file in the editor when requested (from the peek viewer or tree). Focus
+  // Open a file in the editor when requested (a viewer tab's Ctrl+E, or the tree). Focus
   // an already-open editor for the same file instead of opening a duplicate.
   // (통합·개발 두 레이어가 동시 마운트되므로 — MainArea가 언마운트된다는 옛 전제
   // 폐기 — 앞 레이어인 통합 모드일 때만 소비한다. 개발 모드면 요청을 건드리지
@@ -413,7 +421,8 @@ export function MainArea({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorOpenRequest, apiReady, activeProject, layerMode]);
 
-  // Open a diff panel (changed file or commit) when requested from the Git panel.
+  // Open a diff panel (one changed file) or a review tab (a whole scope) when requested from
+  // the Git panel / commit sidebar — in this surface's dock, one tab per id.
   // (통합·개발 두 레이어가 동시 마운트되므로 앞 레이어인 통합 모드일 때만 소비한다 —
   // 개발 모드면 요청을 클리어하지 않고 남겨 두어 통합 복귀 시 소비된다: 유실≠소비.)
   useEffect(() => {
@@ -423,24 +432,31 @@ export function MainArea({
     const api = apiRef.current;
     if (!api) return;
     requestDiff(null, mySurfaceId);
-    // Scope the dedupe key by cwd: with multi-root, two repos can share a path or
-    // commit hash, and a cwd-less key would reactivate the wrong repo's diff (codex P1).
-    const key = spec.hash
-      ? `diff:${spec.cwd}:${spec.hash}`
-      : `diff:${spec.cwd}:${spec.path}:${spec.staged ? 1 : 0}`;
-    const existing = api.panels.find((p) => p.id === key);
-    if (existing) {
-      existing.api.setActive();
-      return;
-    }
-    api.addPanel({
-      id: key,
-      component: "diff",
-      title: spec.title,
-      params: { kind: "diff", ...spec },
-    });
+    openDiffPanel(api, spec);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [diffRequest, activeProject, layerMode]);
+
+  // Open files in viewer tabs (tree / search / archive / OS drop / commit files) —
+  // in this surface's dock: the preview tab is reused, a pinned tab of the same
+  // address is activated. Only while the integrated layer is in front — with the dev
+  // layer in front DevView opens it in its own dock (the same gate, so exactly one of
+  // the two takes a request; `viewerDock` picks the same dock for the tree). Focus
+  // moves only when asked (Enter / Ctrl+→) — browsing with ↑/↓ keeps it in the tree.
+  useEffect(() => {
+    if (!integratedIsFront(layerMode)) return;
+    const req = viewerRequest[mySurfaceId];
+    if (!req) return;
+    const api = apiRef.current;
+    if (!api) return;
+    requestViewer(null, mySurfaceId);
+    const id = openViewer(
+      api,
+      req,
+      () => `viewer-${isPrimary ? "m" : "s"}-${Date.now()}-${++counterRef.current}`,
+    );
+    if (id && req.focus) focusViewer(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewerRequest, apiReady, activeProject, layerMode]);
 
   // Open a new Claude session bound to a specific project when requested (the
   // worktree panel's one-click "Claude 열기"). A fresh loadSessionId seeds a new
@@ -733,7 +749,7 @@ export function MainArea({
   }, [detachPanelRequest]);
 
   /** Resume a saved session — already open (live uuid or resume id) → activate
-   * that panel; otherwise open a claudeterm pinned to the session's own project
+   * that panel (one in the dev layer's dock: the dev layer comes forward on it); otherwise open a claudeterm pinned to the session's own project
    * (activeProject 전환 없음 — spec §2 resume 의미 보존). `position`은 드롭 존
    * 배치(중앙='within'=그 그룹 탭, 가장자리=그 방향 스플릿). */
   const openOrActivateSession = (
@@ -747,6 +763,12 @@ export function MainArea({
     const existing = findSessionPanel(p.uuid);
     if (existing) {
       existing.api.setActive();
+      return;
+    }
+    // 개발 dock(표면 목록 밖)에 이미 열린 세션 — 여기 새로 열면 같은 uuid 가 둘이 된다.
+    // 포커스 요청으로 넘겨 DevView 가 개발 레이어를 앞으로 하고 그 탭을 활성화한다.
+    if (findDevSessionPanel(p.uuid)) {
+      useAppStore.getState().requestFocusSession(p.uuid);
       return;
     }
     // project는 항상 전달 — 디코더가 빈 문자열을 거부하므로(S8) 조용한

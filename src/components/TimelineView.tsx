@@ -14,6 +14,7 @@ export type { TimelineItem } from "../types";
 import { groupItemsByTurn, sliceRecentTurns } from "./timelineIndex";
 import type { SubagentView } from "../hooks/useClaudeTimeline";
 import { useFileText } from "../hooks/useFileText";
+import { turnReviewSession, type TimelineReviewTarget } from "../state/reviewScope";
 
 /** P1: 한 번에 렌더하는 최근 턴 수 (더 보기로 확장). */
 const TURN_RENDER_CAP = 30;
@@ -71,6 +72,25 @@ export const AGENT_BADGE: Record<string, string> = {
  * which is the normal case, compare correctly.) */
 const normPath = (p: string) => p.replace(/\/+$/, "");
 
+/** "diff로 보기" (T04) — a small button on an edit row or a turn head. Clicking
+ * it does not select the row (the row's own click does that). */
+export function TimelineReviewButton({ title, onClick }: { title: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="timeline-review-btn"
+      title={title}
+      aria-label={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+    >
+      diff
+    </button>
+  );
+}
+
 export function TimelineView({
   items,
   turns,
@@ -86,6 +106,7 @@ export function TimelineView({
   sessionCwd,
   onSelect,
   onSelectTurn,
+  onReview,
 }: {
   items: TimelineItem[];
   turns: Map<number, string>;
@@ -118,6 +139,10 @@ export function TimelineView({
   /** Select a turn (Q&A): view its prompt + full answer in the detail pane.
    * Used by ↑/↓ landing on a question head and by clicking the head/answer. */
   onSelectTurn?: (turn: number) => void;
+  /** "diff로 보기" (T04): open an edit item, or a turn's edits, in a review tab.
+   * Without it no such button shows (e.g. a timeline whose record the review
+   * tab cannot read). Shown only where there is an edit. */
+  onReview?: (target: TimelineReviewTarget) => void;
 }) {
   // Subagent group folds (B1), keyed by agentId. 값이 없으면 기본은 "본문이
   // 있으면 펼침, 없으면 접힘" — 완료 에이전트는 본문이 lazy라, 기본 펼침으로
@@ -178,7 +203,8 @@ export function TimelineView({
   const renderSeenItem = new Set<string>();
   const renderSeenAgent = new Set<string>();
   // One tool item + (recursively) any subagent groups spawned by it.
-  const renderItem = (it: TimelineItem, sub: boolean): React.ReactNode => {
+  // `agent`: the subagent whose transcript holds this item (none = the session's own).
+  const renderItem = (it: TimelineItem, sub: boolean, agent?: string): React.ReactNode => {
     if (renderSeenItem.has(it.tool_call_id)) return null;
     renderSeenItem.add(it.tool_call_id);
     return (
@@ -205,6 +231,12 @@ export function TimelineView({
           </span>
         )}
         {it.diffs.length > 0 && <span className="timeline-diff">±{it.diffs.length}</span>}
+        {onReview && it.diffs.length > 0 && (
+          <TimelineReviewButton
+            title="이 수정을 diff로 보기"
+            onClick={() => onReview({ kind: "item", item: it, agent })}
+          />
+        )}
         {it.write_status === "written" && <span className="timeline-write">💾</span>}
         <span className={`timeline-status ts-${it.agent_status}`}>
           {AGENT_BADGE[it.agent_status] ?? ""}
@@ -241,7 +273,7 @@ export function TimelineView({
             {done}/{total}
           </span>
         </div>
-        {!collapsed && a.loaded && a.items.map((it) => renderItem(it, true))}
+        {!collapsed && a.loaded && a.items.map((it) => renderItem(it, true, a.id))}
         {/* 본문 lazy — 도착 전/실패를 명시한다(빈 그룹으로 보이면 안 된다).
             조회 중이 아닌 미도착 상태(실패, 또는 조회 중 에이전트가 재활성해
             요청이 무효가 된 경우)는 **클릭 가능한 안내**로 둔다 — "불러오는 중"인
@@ -519,6 +551,14 @@ export function TimelineView({
             {!collapsed && (() => {
               const tCollapsed = collapsedTurns.has(turn);
               const diffCount = turnItems.reduce((a, it) => a + it.diffs.length, 0);
+              // A turn that spawned subagents may hold their edits (not in the payload).
+              const reviewSession = onReview
+                ? turnReviewSession(
+                    turnItems,
+                    turnItems.some((it) => agentsByParent.has(it.tool_call_id)) ||
+                      (orphanAgentsByTurn.get(turn)?.length ?? 0) > 0,
+                  )
+                : null;
               return (
           <div className="timeline-turn">
             <div
@@ -552,6 +592,12 @@ export function TimelineView({
                   {diffCount > 0 ? `±${diffCount} · ` : ""}
                   {turnItems.length} tools
                 </span>
+              )}
+              {onReview && reviewSession && (
+                <TimelineReviewButton
+                  title={`턴 ${turn}의 수정을 diff로 보기`}
+                  onClick={() => onReview({ kind: "turn", session: reviewSession, turn })}
+                />
               )}
             </div>
             {!tCollapsed && answer && (

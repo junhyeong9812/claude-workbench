@@ -17,6 +17,8 @@ import {
 } from "./surfaceTree";
 import { resolveVisibleDual } from "./dualSurface";
 import { resolveLayerMode } from "./layerRouting";
+import { reviewPanelId, type ReviewScope } from "./reviewScope";
+import { carryDropped, type ViewerRequest } from "./viewerPanels";
 import { basename } from "../utils/path";
 
 /** Clamp a font size to the allowed range (also normalizes NaN). */
@@ -53,6 +55,7 @@ function bumpCounter(slots: SurfaceCounters, surfaceId: SurfaceId): SurfaceCount
 function clearSecondarySlots(s: {
   editorOpenRequest: SurfaceSlots<{ path: string }>;
   diffRequest: SurfaceSlots<DiffSpec>;
+  viewerRequest: SurfaceSlots<ViewerRequest>;
   claudeOpenRequest: SurfaceSlots<{ project: string; seed?: string; title?: string; referencePanelId?: string; model?: string; effort?: string }>;
   codexOpenRequest: SurfaceSlots<{ project: string; model?: string; effort?: string }>;
   runRequest: SurfaceSlots<{ project: string; cmd: string; title: string }>;
@@ -62,6 +65,8 @@ function clearSecondarySlots(s: {
   return {
     editorOpenRequest: { ...s.editorOpenRequest, secondary: null },
     diffRequest: { ...s.diffRequest, secondary: null },
+    // 부 표면에 떨군 파일이 아직 탭이 되지 못했으면 주 표면이 넘겨받는다(carryDropped).
+    viewerRequest: { primary: carryDropped(s.viewerRequest.secondary, s.viewerRequest.primary), secondary: null },
     claudeOpenRequest: { ...s.claudeOpenRequest, secondary: null },
     codexOpenRequest: { ...s.codexOpenRequest, secondary: null },
     runRequest: { ...s.runRequest, secondary: null },
@@ -376,15 +381,37 @@ function secondaryIsVisible(s: {
   );
 }
 
-/** A request to open a diff in the main area (file change or a commit). */
-export interface DiffSpec {
+/** Diff view layout: one column with deletions above insertions, or two sides. */
+export type DiffLayout = "unified" | "split";
+
+/** A request to open one changed file's diff in the main area. */
+export interface FileDiffSpec {
   title: string;
   cwd: string;
-  /** File diff: the path (+ `staged`). */
-  path?: string;
+  /** The changed file's path (+ `staged`). */
+  path: string;
   staged?: boolean;
-  /** Commit diff: the commit hash. */
-  hash?: string;
+  /** File diff of a path in a merge conflict (compared HEAD ↔ working tree). */
+  conflict?: boolean;
+}
+
+/** A request to open a review tab: every changed file of `scope`. */
+export interface ReviewDiffSpec {
+  title: string;
+  cwd: string;
+  scope: ReviewScope;
+}
+
+/** A request to open a diff in the main area (one file, or a review of a scope). */
+export type DiffSpec = FileDiffSpec | ReviewDiffSpec;
+
+/** The dock panel id of a diff request — scoped by cwd (two repos can share a
+ * path or hash). A review's id comes from its change id ({@link reviewPanelId}). */
+export function diffPanelId(spec: DiffSpec): string {
+  if ("scope" in spec) return reviewPanelId(spec.cwd, spec.scope);
+  // A conflicted file compares other sides than its unstaged diff — its own panel.
+  if (spec.conflict) return `diff:${spec.cwd}:${spec.path}:conflict`;
+  return `diff:${spec.cwd}:${spec.path}:${spec.staged ? 1 : 0}`;
 }
 
 /**
@@ -416,17 +443,23 @@ interface AppState {
   loadingDirs: Record<string, boolean>;
   /** Keyboard cursor in the folder tree (focused node path), or null. Transient. */
   treeCursor: string | null;
-  /** File currently shown in the peek viewer overlay, or null (closed). Transient. */
-  peekFile: string | null;
-  /** Optional 1-based line to scroll to in the peek viewer (content-search jump). */
-  peekLine: number | null;
+  /** The file each surface's preview tab is showing while it is on screen (the
+   * tree highlights that row), or null. Written by the viewer tab. Transient. */
+  previewPath: SurfaceSlots<string>;
   /** Git history viewer state: a commit selected in the Git panel, shown as a
    * SECOND sidebar listing that commit's changed files (next to the main sidebar),
    * or null (closed). Transient. */
-  gitHistory: { root: string; commit: string } | null;
-  /** A file opened from the commit-files sidebar, shown as a peek-style view over
-   * the main area (file content at the commit + diff toggle), or null. Transient. */
-  gitHistoryFile: { root: string; commit: string; path: string } | null;
+  gitHistory: {
+    root: string;
+    commit: string;
+    /** The surface whose Git panel opened it — the sidebar's review requests go
+     * to that surface's dock (spec §2 "요청한 표면"). */
+    surfaceId: SurfaceId;
+    /** `root` is the repository root (false: the panel did not know it yet and
+     * passed its folder — the sidebar then cannot start a review, whose id needs
+     * the root). */
+    rootIsRepo: boolean;
+  } | null;
   /**
    * ── 요청버스 표면 라우팅 (멀티프로젝트 P5 F1 — 표면별 슬롯) ─────────────
    * 아래 라우팅 채널들은 `SurfaceSlots<T>`(`{primary, secondary}`)다. 발행부는
@@ -446,6 +479,9 @@ interface AppState {
   editorOpenRequest: SurfaceSlots<{ path: string }>;
   /** A request to open a diff panel (consumed by MainArea), or null. Transient. */
   diffRequest: SurfaceSlots<DiffSpec>;
+  /** A request to open files in viewer tabs (consumed by the front layer's dock — MainArea,
+   * or DevView while the primary surface's project is in dev mode). Transient. */
+  viewerRequest: SurfaceSlots<ViewerRequest>;
   /** A request to open a new Claude session bound to `project` (consumed by
    * MainArea, which owns the dockview api), or null. Transient — used by the
    * worktree panel's one-click "Claude 열기" and review mode (`seed`/`title`:
@@ -625,6 +661,10 @@ interface AppState {
    * output after a restart. Default OFF — output can contain secrets (review
    * F11). Persisted to localStorage. */
   persistScrollback: boolean;
+  /** Diff view layout — one column (`unified`, the default) or two side by side
+   * (`split`). One app-wide choice, persisted to localStorage. */
+  diffLayout: DiffLayout;
+  setDiffLayout: (layout: DiffLayout) => void;
 
   /** Load persisted state from the backend on startup. */
   init: () => Promise<void>;
@@ -700,15 +740,13 @@ interface AppState {
   pruneOrphanPopoutGeometry: () => void;
   /** Move the folder-tree keyboard cursor. */
   setTreeCursor: (path: string | null) => void;
-  /** Open/close the peek viewer on a file (null closes it). */
-  setPeekFile: (path: string | null, line?: number) => void;
-  /** Open the commit-files sidebar for a commit (closes any prior file view). */
-  openGitHistory: (root: string, commit: string) => void;
-  /** Close the commit-files sidebar (and any open file view). */
+  /** Record which file a surface's on-screen preview tab shows (null = none). */
+  setPreviewPath: (path: string | null, surfaceId: SurfaceId) => void;
+  /** Open the commit-files sidebar for a commit. */
+  /** `surfaceId` = the requesting surface (default primary — an origin-less caller). */
+  openGitHistory: (root: string, commit: string, surfaceId?: SurfaceId, rootIsRepo?: boolean) => void;
+  /** Close the commit-files sidebar. */
   closeGitHistory: () => void;
-  /** Open/close the peek-style file view for a file in the selected commit. */
-  openGitHistoryFile: (root: string, commit: string, path: string) => void;
-  closeGitHistoryFile: () => void;
   /**
    * 표면별 슬롯 라우팅(P5 F1): 요청 발행부는 자기 표면의 **origin id** 슬롯에 쓴다
    * (기본 "primary" — 앱-전역/상단 툴바 발행부는 그대로 primary). 각 emitter가
@@ -720,6 +758,8 @@ interface AppState {
   requestEditorOpen: (path: string | null, surfaceId?: SurfaceId) => void;
   /** Request opening a diff panel (MainArea consumes + clears with null). */
   requestDiff: (spec: DiffSpec | null, surfaceId?: SurfaceId) => void;
+  /** Request opening files in viewer tabs (MainArea or, in dev mode, DevView consumes + clears with null). */
+  requestViewer: (req: ViewerRequest | null, surfaceId?: SurfaceId) => void;
   /** Request opening a new Claude session in `project` (MainArea consumes + clears).
    * Optional `seed`/`title` pre-seed a review session. */
   requestClaudeOpen: (
@@ -898,12 +938,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   childrenCache: {},
   loadingDirs: {},
   treeCursor: null,
-  peekFile: null,
-  peekLine: null,
+  previewPath: noSlots(),
   gitHistory: null,
-  gitHistoryFile: null,
   editorOpenRequest: noSlots(),
   diffRequest: noSlots(),
+  viewerRequest: noSlots(),
   claudeOpenRequest: noSlots(),
   codexOpenRequest: noSlots(),
   claudeInjectRequest: null,
@@ -950,6 +989,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     return savePersisted(get);
   },
   persistScrollback: localStorage.getItem("persistScrollback") === "1",
+  diffLayout: localStorage.getItem("diffLayout") === "split" ? "split" : "unified",
+  setDiffLayout: (layout) => {
+    localStorage.setItem("diffLayout", layout);
+    set({ diffLayout: layout });
+  },
 
   setPersistScrollback: (on) => {
     localStorage.setItem("persistScrollback", on ? "1" : "0");
@@ -1142,13 +1186,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setTreeCursor: (path) => set({ treeCursor: path }),
-  setPeekFile: (path, line) => set({ peekFile: path, peekLine: line ?? null }),
-  openGitHistory: (root, commit) =>
-    set({ gitHistory: { root, commit }, gitHistoryFile: null }),
-  closeGitHistory: () => set({ gitHistory: null, gitHistoryFile: null }),
-  openGitHistoryFile: (root, commit, path) =>
-    set({ gitHistoryFile: { root, commit, path } }),
-  closeGitHistoryFile: () => set({ gitHistoryFile: null }),
+  setPreviewPath: (path, surfaceId) =>
+    set((s) => ({ previewPath: putSlot(s.previewPath, surfaceId, path) })),
+  openGitHistory: (root, commit, surfaceId = "primary", rootIsRepo = true) =>
+    set({ gitHistory: { root, commit, surfaceId, rootIsRepo } }),
+  closeGitHistory: () => set({ gitHistory: null }),
   // 요청버스 라우팅 — **P5 F1 표면별 슬롯**: 각 발행부가 자기 표면의 **origin id**
   // 슬롯에 쓴다(기본 "primary" — 앱-전역/상단 툴바). 표면-스코프 emitter(부 표면
   // 툴바·양 표면 사이드바)는 자기 `useSurfaceId()`(컴파일-고정)를 넘긴다. 소비부
@@ -1160,6 +1202,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ editorOpenRequest: putSlot(s.editorOpenRequest, surfaceId, path === null ? null : { path }) })),
   requestDiff: (spec, surfaceId = "primary") =>
     set((s) => ({ diffRequest: putSlot(s.diffRequest, surfaceId, spec) })),
+  // 소비(null)가 아니라 덮어쓰기면, 아직 열리지 않은 드롭 파일을 새 요청에 얹는다(carryDropped).
+  requestViewer: (req, surfaceId = "primary") =>
+    set((s) => ({
+      viewerRequest: putSlot(s.viewerRequest, surfaceId, req && carryDropped(s.viewerRequest[surfaceId], req)),
+    })),
   requestClaudeOpen: (req, surfaceId = "primary") =>
     set((s) => ({ claudeOpenRequest: putSlot(s.claudeOpenRequest, surfaceId, req) })),
   requestCodexOpen: (req, surfaceId = "primary") =>

@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { AGENT_BADGE, KIND_LABEL, type TimelineItem } from "./TimelineView";
+import { AGENT_BADGE, KIND_LABEL, TimelineReviewButton, type TimelineItem } from "./TimelineView";
 import type { SubagentView } from "../hooks/useClaudeTimeline";
+import type { TimelineReviewTarget } from "../state/reviewScope";
 
 /** Vertical stack of live subagent cards (Claude 패널의 "서브" 칼럼): every
  * agent of the session at once — 진행상황을 탭 전환 없이 나란히 본다. Each card
@@ -14,12 +15,15 @@ export function SubagentsPane({
   selectedId,
   onSelect,
   onExpand,
+  onReview,
 }: {
   subagents: SubagentView[];
   selectedId: string | null;
   onSelect: (item: TimelineItem) => void;
   /** 완료 에이전트 본문 요청(펼침·재시도). */
   onExpand?: (agentId: string, force?: boolean) => void;
+  /** "diff로 보기" on an agent's edit row (T04) — the same as the timeline's. */
+  onReview?: (target: TimelineReviewTarget) => void;
 }) {
   // User fold overrides; without one, a finished agent starts collapsed (the
   // column is about live progress) — bounding the DOM on agent-heavy sessions.
@@ -103,6 +107,12 @@ export function SubagentsPane({
                   </span>
                   <span className="timeline-title">{it.title || it.kind}</span>
                   {it.diffs.length > 0 && <span className="timeline-diff">±{it.diffs.length}</span>}
+                  {onReview && it.diffs.length > 0 && (
+                    <TimelineReviewButton
+                      title="이 수정을 diff로 보기"
+                      onClick={() => onReview({ kind: "item", item: it, agent: aid })}
+                    />
+                  )}
                   <span className={`timeline-status ts-${it.agent_status}`}>
                     {AGENT_BADGE[it.agent_status] ?? ""}
                   </span>

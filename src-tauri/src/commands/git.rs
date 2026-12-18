@@ -202,21 +202,11 @@ pub fn git_worktree_remove(cwd: String, path: String) -> Result<String, AppError
     core_lib::git::worktree_remove(&cwd, &path).map_err(AppError::new)
 }
 
-#[tauri::command]
-pub fn git_diff(cwd: String, path: String, staged: bool) -> Result<String, AppError> {
-    core_lib::git::diff(&cwd, &path, staged).map_err(AppError::new)
-}
-
 /// Discover git roots under `cwd` (enclosing repo + nested repos) for the GitPanel
 /// root selector. Never fails — an unreadable/non-repo tree yields an empty list.
 #[tauri::command]
 pub fn git_roots(cwd: String) -> Vec<core_lib::git::GitRoot> {
     core_lib::git::git_roots(&cwd)
-}
-
-#[tauri::command]
-pub fn git_show(cwd: String, hash: String) -> Result<String, AppError> {
-    core_lib::git::show(&cwd, &hash).map_err(AppError::new)
 }
 
 /// Files a commit changed (path + status) — the git history viewer's file list.
@@ -225,16 +215,41 @@ pub fn git_commit_files(cwd: String, hash: String) -> Result<Vec<core_lib::git::
     core_lib::git::commit_files(&cwd, &hash).map_err(AppError::new)
 }
 
-/// Unified diff for one file in one commit — the history viewer's per-file view.
-#[tauri::command]
-pub fn git_commit_file_diff(cwd: String, hash: String, path: String) -> Result<String, AppError> {
-    core_lib::git::commit_file_diff(&cwd, &hash, &path).map_err(AppError::new)
-}
-
 /// A file's full content at a commit — the history viewer's "원본 보기" toggle.
 #[tauri::command]
 pub fn git_commit_file_content(cwd: String, hash: String, path: String) -> Result<String, AppError> {
     core_lib::git::commit_file_content(&cwd, &hash, &path).map_err(AppError::new)
+}
+
+/// Changed files of a review scope (uncommitted work / one commit / the current
+/// branch vs its base) with both sides pinned — the review diff viewer's list.
+/// Read-only.
+#[tauri::command]
+pub fn git_compare_files(
+    cwd: String,
+    target: core_lib::git::CompareTarget,
+) -> Result<core_lib::git::CompareList, AppError> {
+    core_lib::git::compare_files(&cwd, &target).map_err(AppError::new)
+}
+
+/// One file's left/right content at the sides `git_compare_files` pinned — loaded
+/// per file on demand. Read-only.
+#[tauri::command]
+pub fn git_compare_file(
+    cwd: String,
+    left: core_lib::git::CompareRev,
+    right: core_lib::git::CompareRev,
+    path: String,
+    old_path: Option<String>,
+) -> Result<core_lib::git::ComparePair, AppError> {
+    core_lib::git::compare_file(&cwd, &left, &right, &path, old_path.as_deref()).map_err(AppError::new)
+}
+
+/// HEAD as a comparison side (`absent` before the first commit) — the left of
+/// one file's staged diff, without listing the whole work tree. Read-only.
+#[tauri::command]
+pub fn git_compare_head(cwd: String) -> Result<core_lib::git::CompareRev, AppError> {
+    core_lib::git::compare_head(&cwd).map_err(AppError::new)
 }
 
 #[tauri::command]

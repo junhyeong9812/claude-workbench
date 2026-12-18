@@ -1,3 +1,5 @@
+import type { SurfaceId } from "./surfaceContext";
+
 /**
  * 우측 분할(project-dual-surface) 표시 판정 — 순수 함수 (리뷰 D1·D13).
  *
@@ -17,4 +19,13 @@ export function resolveVisibleDual(
   // 이펙트 몫이고, 표시는 항상 이 멤버십을 따른다.
   if (!projectPaths.includes(dualProject)) return null;
   return dualProject;
+}
+
+/**
+ * 활성 표면이 지금 화면에 있는 표면 — 부 표면을 마지막에 눌렀어도 그 표면이 보이지
+ * 않으면(닫힘·겹침 숨김·hydration 전, `visibleDual` = null) 주 표면. 사이드바·헤더·검색이
+ * 따르는 표면이고, 검색 결과의 뷰어 탭이 열리는 표면이다(검색 루트와 같은 표면).
+ */
+export function visibleActiveSurface(activeSurfaceId: SurfaceId, visibleDual: string | null): SurfaceId {
+  return activeSurfaceId === "secondary" && visibleDual ? "secondary" : "primary";
 }

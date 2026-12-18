@@ -38,7 +38,7 @@
   /* ---- z-index layer scale — the single stacking authority. Raw z-index
      numbers are forbidden outside this block (enforced by `npm run css-audit`).
      Values preserve the pre-token stacking order exactly. Bands:
-       main-area layers(0..1) <= sticky(1) < in-panel overlays(10..31) < local menus(40..42)
+       main-area layers(0..1) <= sticky(1) < in-panel overlays(10..32) < local menus(40..42)
        < app modals(100) < global overlays(120..142) < context menu(200)
        < cross-window DnD(9999, always topmost). */
   --z-layer-back: 0;
@@ -46,9 +46,7 @@
   --z-sticky: 1;
   --z-lock: 10;
   --z-pane-modal: 20;
-  --z-peek: 30;
-  --z-peek-above: 31;
-  /* 세션 드래그 배치 프리뷰 — peek 위, 로컬 메뉴 아래. 창간 전송 하이라이트
+  /* 세션 드래그 배치 프리뷰 — dock 위, 로컬 메뉴 아래. 창간 전송 하이라이트
      (--z-dnd)와 달리 dock 내부 배치 전용 레이어. */
   --z-drop-preview: 32;
   --z-local-menu: 40;
@@ -1237,13 +1235,13 @@ body {
 .pane-main {
   /* dockview positions its own children; keep the pane a plain sized box. */
   overflow: hidden;
-  position: relative; /* anchor the file peek viewer overlay + the layer swap */
+  position: relative; /* anchor the layer swap */
 }
 
 /* ---- Main-area layers: integrated (MainArea) and dev (DevView) are both
    mounted and stacked; the active one is in front, the other visibility:hidden
-   (display:none would zero xterm's measured size). Both sit below the peek /
-   git-history overlays (z 30) so those still cover them. ---- */
+   (display:none would zero xterm's measured size). File and commit-file viewers
+   are tabs inside these layers' docks (ViewerPanel) — nothing covers the layers. ---- */
 /* P6 프로젝트 드롭 host — .pane-main을 채워 그 안의 레이어·오버레이의 위치
    기준(offset parent)이 된다. 평상시 레이아웃 불변(단순 포지셔닝 박스). */
 .main-drop-host {
@@ -1275,11 +1273,10 @@ body {
   z-index: var(--z-layer-back);
 }
 
-/* ---- File peek viewer (P1 — read-only CodeMirror overlay over the main area) ---- */
+/* ---- File viewer (read-only — the content of a viewer tab, ViewerPanel) ---- */
 .peek-viewer {
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-peek);
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -1373,11 +1370,10 @@ body {
   font-size: 0.85em;
 }
 
-/* ---- Git history: per-file peek view (over the main area) ---- */
+/* ---- Git history: one commit file's view (the content of a viewer tab — ViewerPanel) ---- */
 .commit-file-view {
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-peek-above);
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -1415,15 +1411,6 @@ body {
   flex: 1 1 auto;
   min-width: 0;
 }
-.commit-file-view-x {
-  flex: 0 0 auto;
-  cursor: pointer;
-  font-size: 1.05em;
-  padding: 0 4px;
-}
-.commit-file-view-x:hover {
-  color: var(--fg);
-}
 .commit-file-view-body {
   flex: 1 1 0;
   min-height: 0;
@@ -1437,11 +1424,11 @@ body {
   white-space: pre-wrap;
   word-break: break-word;
 }
-/* Virtualized diff container: outer div is a full-height spacer (inline height),
-   lines are absolutely positioned — no padding so top offsets are exact. */
-.commit-file-diff {
-  margin: 0;
-  padding: 0;
+/* Diff mode: the line diff view fills the rest (it scrolls inside its editor). */
+.commit-file-view-diff {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .commit-file-md {
   padding: 12px 16px;
@@ -1566,34 +1553,17 @@ body {
 .peek-viewer:focus {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
-/* 작업 영역 OS 드롭 다중 파일 탭 (workarea-drop-view). */
-.peek-tabs {
+/* 뷰어 탭(ViewerPanel)의 뿌리 — dock 패널을 꽉 채운다. */
+.peek-panel {
+  height: 100%;
   display: flex;
-  gap: 2px;
-  padding: 2px 8px 0;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-alt);
+  flex-direction: column;
+  min-height: 0;
 }
-.peek-tab {
-  max-width: 180px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 11px;
-  padding: 3px 10px;
-  color: var(--fg-dim);
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-}
-.peek-tab:hover {
-  color: var(--fg);
-}
-.peek-tab-active {
-  color: var(--fg);
-  border-bottom-color: var(--accent);
+/* 미리보기 탭의 제목은 기울임 — 다른 파일을 고르면 이 탭이 바뀐다는 표시. 탭의 속성으로만
+   고른다 — 뷰어 탭이 열리는 dock(통합 화면·개발 화면·팝아웃 창) 어디서든 같다. */
+[data-viewer-preview] .dv-default-tab-content {
+  font-style: italic;
 }
 .peek-img-body {
   display: flex;
@@ -1634,12 +1604,6 @@ body {
   flex: 0 0 auto;
   opacity: 0.55;
 }
-.peek-x {
-  flex: 0 0 auto;
-  cursor: pointer;
-  font-size: 1.1em;
-  padding: 0 4px;
-}
 .peek-body {
   flex: 1 1 0;
   min-height: 0;
@@ -1677,6 +1641,14 @@ body {
 .peek-err {
   padding: 12px;
   color: var(--st-danger);
+}
+/* 뷰어의 알림 줄 — JSON 뷰모드가 원문을 보이는 사유, 표기가 원문과 다르다는 말. */
+.peek-note {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  font-size: 0.78em;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
 }
 
 /* ---- Editor panel (P2 — editable CodeMirror in a dockview panel) ---- */
@@ -2384,60 +2356,188 @@ body {
   background: var(--bg);
   color: var(--fg, #cdd6f4);
 }
-.diff-head {
+
+/* Line diff view (diff/DiffView.tsx) — toolbar + one CodeMirror (한 줄) or a
+   two-editor MergeView (좌우). It scrolls inside: the editor's own scroller, or
+   the MergeView container (not scrollable by default). */
+.diff-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.diff-view-bar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px;
+  gap: 6px;
+  padding: 3px 8px;
   font-size: 0.8em;
   color: var(--fg-dim);
   background: rgba(127, 127, 127, 0.08);
   border-bottom: 1px solid var(--border, #333);
 }
-.diff-title {
+.diff-view-title {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.diff-empty {
+.diff-view-sides {
+  opacity: 0.6;
+  font-family: var(--mono, monospace);
+}
+.diff-view-note {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 3px;
+  color: var(--accent);
+  border: 1px solid currentColor;
+}
+.diff-view-spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.diff-view-msg {
   padding: 12px;
   color: var(--fg-dim);
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.diff-body {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow: auto;
-  margin: 0;
-}
-/* Fixed metrics so virtualization math (LINE_H) is exact. */
-.diff-line {
-  height: 18px;
-  line-height: 18px;
-  padding: 0 10px;
-  white-space: pre;
-  font-family: "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK KR", monospace;
-  font-size: 12px;
-}
-.diff-add {
-  background: color-mix(in srgb, var(--st-ok-soft) 12%, transparent);
-  color: var(--st-ok-soft);
-}
-.diff-del {
-  background: color-mix(in srgb, var(--st-danger) 12%, transparent);
+.diff-view-err {
   color: var(--st-danger);
 }
-.diff-hunk {
-  color: #94e2d5;
+.diff-view-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
 }
-.diff-meta {
-  color: var(--fg-dim);
-  opacity: 0.7;
+.diff-view-body > .cm-editor {
+  height: 100%;
 }
-.diff-ctx {
+.diff-view-body > .cm-mergeView {
+  height: 100%;
+  overflow: auto;
+}
+
+/* Review tab (diff/ReviewPanel.tsx) — header + [file list | line diff].
+   반응형: the tab can sit in a narrow split, so the panel itself is the
+   container and the list stacks above the diff when it is narrow (the list must
+   never push the diff out). No fixed-position descendants here (the diff is
+   read-only CodeMirror — no tooltips), so inline-size containment is safe. */
+.diff-review {
+  container-type: inline-size;
+  container-name: diff-review;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
   color: var(--fg, #cdd6f4);
-  opacity: 0.85;
+}
+.diff-review-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 0.8em;
+  color: var(--fg-dim);
+  background: rgba(127, 127, 127, 0.08);
+  border-bottom: 1px solid var(--border, #333);
+}
+.diff-review-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-weight: 600;
+}
+.diff-review-count,
+.diff-review-pos {
+  flex: 0 0 auto;
+  opacity: 0.6;
+  white-space: nowrap;
+}
+.diff-review-spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.diff-review-msg {
+  padding: 12px;
+  color: var(--fg-dim);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.diff-review-err {
+  color: var(--st-danger);
+}
+.diff-review-row {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+.diff-review-files {
+  flex: 0 0 clamp(160px, 28%, 300px);
+  min-width: 0;
+  overflow: auto;
+  outline: none;
+  border-right: 1px solid var(--border, #333);
+}
+.diff-review-files:focus {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.diff-review-file {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 0.82em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.diff-review-file:hover {
+  background: rgba(127, 127, 127, 0.08);
+}
+.diff-review-file.sel {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.diff-review-status {
+  flex: 0 0 1.2em;
+  font-family: var(--mono, monospace);
+  font-weight: 600;
+}
+.diff-review-file-name {
+  flex: 0 0 auto;
+}
+.diff-review-file-dir,
+.diff-review-file-old {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.55;
+}
+.diff-review-view {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+@container diff-review (max-width: 520px) {
+  .diff-review-row {
+    flex-direction: column;
+  }
+  .diff-review-files {
+    flex: 0 0 auto;
+    max-height: 35%;
+    border-right: none;
+    border-bottom: 1px solid var(--border, #333);
+  }
 }
 
 /* ---- Main area (dockview) ---- */
@@ -3121,6 +3221,12 @@ body {
 }
 .claudeterm-viewmode-btn:hover {
   background: var(--bg-hover);
+}
+/* 뷰모드를 만들 수 없을 때(JSON 파싱 실패·상한 초과 — 사유는 뷰어의 알림 줄). */
+.claudeterm-viewmode-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+  background: var(--bg-alt);
 }
 .claudeterm-viewer-hint-keys {
   overflow: hidden;
@@ -6055,4 +6161,63 @@ body {
   flex: 0 0 auto;
   color: var(--fg-dim);
   font-size: 0.85em;
+}
+/* Timeline review (T04): the fragment-comparison note, a row's call order and ± lines. */
+.diff-review-note {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 3px 8px;
+  font-size: 0.75em;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border, #333);
+}
+.diff-review-order {
+  flex: 0 0 auto;
+  min-width: 1.6em;
+  font-family: var(--mono, monospace);
+  opacity: 0.6;
+}
+.diff-review-stat {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--mono, monospace);
+  font-size: 0.9em;
+}
+.diff-review-add {
+  color: var(--diff-add-fg);
+}
+.diff-review-del {
+  color: var(--diff-del-fg);
+}
+/* "diff로 보기" on a timeline edit row / turn head — quiet until hovered. */
+.timeline-review-btn {
+  flex-shrink: 0;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--fg-dim);
+  background: none;
+  border: 1px solid var(--border, #333);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.timeline-review-btn:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+.diff-review-agent {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9em;
+  color: var(--accent);
+}
+.diff-review-deferred {
+  flex: 0 0 auto;
+  font-size: 0.9em;
+  opacity: 0.7;
 }

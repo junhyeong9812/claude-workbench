@@ -40,10 +40,10 @@ import {
   REFINE_SUBMIT_CR_DELAY,
   REFINE_VIEWS,
   applyBlockReason,
-  bracketedPaste,
   clearPendingSeed,
   extractLatestPromptBlock,
   injectDeliveryDecision,
+  injectWrite,
   isRefineParams,
   loadLastRefineModel,
   makeSeedGate,
@@ -81,6 +81,7 @@ import { loadAgentOptions } from "../state/agentOptions";
 import { MemoEditor, type MemoDoc, type MemoHandle, type MemoSaveResult } from "./MemoEditor";
 import { useClaudeUi } from "../state/claudeUi";
 import { SubagentsPane } from "./SubagentsPane";
+import { useTimelineReview } from "../hooks/useTimelineReview";
 import { handleScrollKey } from "./scrollKeys";
 import {
   useClaudeStatus,
@@ -233,6 +234,11 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
     project: props.params.project ?? useAppStore.getState().activeProject ?? null,
     uuid: props.params.sessionUuid ?? props.params.loadSessionId ?? null,
   });
+  // "diff로 보기" on the timeline's edit items / turns (T04): a review tab in this
+  // surface's dock, addressed by the session's project + uuid.
+  const onReview = useTimelineReview(
+    props.params.project ?? useAppStore.getState().activeProject ?? null,
+  );
   // Width (px) of the detail viewer + timeline panes; drag splitters to resize.
   const [viewerWidth, setViewerWidth] = useState(480);
   const [timelineWidth, setTimelineWidth] = useState(360);
@@ -466,14 +472,6 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
     return true;
   };
 
-  /** 입력창에 **채우기만** 한다 — 제출 없음.
-   *
-   * 프롬프트 정리 [적용]의 유일한 주입 경로다. bracketed paste로 감싸고 CR을 절대
-   * 붙이지 않는다(`promptRefine.bracketedPaste`가 그 불변식을 소유하고 테스트가
-   * 고정한다). 실측(2026-08-05, claude CLI 2.1.222): 이 형태로 여러 줄을 넣으면
-   * 입력창에 그대로 채워지고 전사 파일조차 생기지 않는다(=제출 안 됨). */
-  const fillInput = (text: string) => writeToSession(bracketedPaste(text));
-
   /** 한 줄 프롬프트를 채우고 **제출**한다 (정리 세션의 규약 시드 전용).
    *
    * 실측(같은 날): claude TUI는 `\r`만 제출로 읽고 — `\n`은 소프트 개행이다 —
@@ -567,9 +565,13 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       let ok = false;
       let reason: string | undefined;
       try {
-        // "fill" = 프롬프트 정리 [적용] — 채우기만 하고 제출하지 않는다.
-        // 그 밖(시드·개발 모드 ✓확인)은 **제출**이다.
-        ok = (await (req.mode === "fill" ? fillInput(req.text) : submitSeed(req.text))) === true;
+        // "fill" = 프롬프트 정리 [적용]·리뷰 "묻기" — 입력창에 **채우기만** 한다:
+        // bracketed paste 한 번, CR 없음(`promptRefine.injectWrite`/`bracketedPaste`가
+        // 그 불변식을 소유하고 테스트가 쓰일 바이트로 고정한다). 실측(2026-08-05,
+        // claude CLI 2.1.222): 이 형태로 여러 줄을 넣으면 입력창에 그대로 채워지고
+        // 전사 파일조차 생기지 않는다(=제출 안 됨). 그 밖(시드·개발 모드 ✓확인)은 **제출**이다.
+        const w = injectWrite(req);
+        ok = (await (w.kind === "fill" ? writeToSession(w.bytes) : submitSeed(w.text))) === true;
         if (!ok) reason = "이 창이 세션의 입력 권한을 갖고 있지 않습니다.";
       } catch (e) {
         reason = errText(e);
@@ -2477,6 +2479,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
             <SubagentsPane
               subagents={subagents}
               onExpand={requestSubagent}
+              onReview={onReview}
               selectedId={selectedId}
               onSelect={(it) => {
                 setSelectedId(it.tool_call_id);
@@ -2541,6 +2544,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
             scope="live"
             followBottom
             sessionCwd={props.params.project ?? useAppStore.getState().activeProject ?? undefined}
+            onReview={onReview}
             onSelect={(it) => {
               setSelectedId(it.tool_call_id);
               setTextView(null);
