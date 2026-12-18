@@ -32,6 +32,7 @@ beforeEach(() => {
   });
   useAppStore.setState({
     gitHistory: { root: "/r", commit: C, surfaceId: "primary", rootIsRepo: true },
+    activeProject: "/r",
     diffRequest: { primary: null, secondary: null },
     claudeOpenRequest: { primary: null, secondary: null },
   });
@@ -178,6 +179,46 @@ describe("N4 — a history opened before the repository root was known cannot st
     for (const b of [button("커밋 리뷰"), button("🤖 리뷰")]) {
       expect(b.title).toMatch(/저장소 루트/);
       expect(b.title).toMatch(/모르/);
+    }
+  });
+});
+
+describe("🤖 리뷰's session opens in the project of the surface that opened the history (the folder sessions open in)", () => {
+  const P_SUB = "/repo/sub";
+  const Q = "/repo/q";
+  const projects = [P_SUB, Q].map((path) => ({ path, name: path, project_types: [], tree_state: { expanded: [] } }));
+
+  it("a project in a repository's subfolder: the session's project is that project — the review tab's id stays the repository root's", async () => {
+    useAppStore.setState({
+      activeProject: P_SUB,
+      projects,
+      gitHistory: { root: "/repo", commit: C, surfaceId: "primary", rootIsRepo: true },
+    });
+    await mount();
+    await act(async () => button("🤖 리뷰").click());
+    const s = useAppStore.getState();
+    expect(s.diffRequest.primary).toMatchObject({ cwd: "/repo", scope: { kind: "commit", hash: C } });
+    expect(s.claudeOpenRequest.primary?.project).toBe(P_SUB);
+    expect(s.claudeOpenRequest.primary?.referencePanelId).toBe(reviewPanelId("/repo", { kind: "commit", hash: C }));
+    expect(s.claudeOpenRequest.primary?.seed).toContain(C.slice(0, 8));
+  });
+
+  it("opened from the secondary surface: that surface's project", async () => {
+    const secondary = { panels: [], getPanel: () => undefined } as unknown as DockviewApi;
+    registerSurface("secondary", secondary);
+    try {
+      useAppStore.setState({
+        activeProject: P_SUB,
+        projects,
+        dualProject: Q,
+        gitHistory: { root: "/repo", commit: C, surfaceId: "secondary", rootIsRepo: true },
+      });
+      await mount();
+      await act(async () => button("🤖 리뷰").click());
+      expect(useAppStore.getState().claudeOpenRequest.secondary?.project).toBe(Q);
+    } finally {
+      unregisterSurface("secondary", secondary);
+      useAppStore.setState({ dualProject: null });
     }
   });
 });

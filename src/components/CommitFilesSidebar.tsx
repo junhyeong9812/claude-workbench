@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { errText } from "../utils/error";
 import { useAppStore, type ReviewDiffSpec } from "../state/store";
 import { diffTabId } from "../state/diffPanels";
+import { resolveVisibleDual } from "../state/dualSurface";
 import { surfaceDock, viewerDocks } from "../state/surfaceRegistry";
 import { closePreview } from "../state/viewerPanels";
 import { commitReviewSeed } from "../state/seedPrompts";
@@ -163,10 +164,18 @@ export function CommitFilesSidebar() {
     // 보낸다 — 리뷰 탭과 세션이 그 표면에 나란히 열린다.
     const review = commitReview(root, commit);
     const surfaceId = target();
+    // 세션은 그 표면의 프로젝트 폴더에서 연다(그 표면의 dock 이 받는 프로젝트 — MainArea 의
+    // 소비 게이트). 리뷰 탭의 주소·시드는 저장소 루트 그대로다. 프로젝트를 아직 모르면
+    // (hydration 전) 저장소 루트.
+    const st = useAppStore.getState();
+    const surfaceProject =
+      surfaceId === "secondary"
+        ? resolveVisibleDual(st.dualProject, st.activeProject, st.projects.map((p) => p.path))
+        : st.activeProject;
     requestDiff(review, surfaceId);
     requestClaudeOpen(
       {
-        project: root,
+        project: surfaceProject ?? root,
         seed,
         title: `리뷰 ${commit.slice(0, 8)}`,
         referencePanelId: diffTabId(surfaceDock(surfaceId), review),
