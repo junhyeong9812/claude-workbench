@@ -432,7 +432,7 @@ export type SubmitSource =
  * 각각 따로** 써야 한다.
  */
 export function submitBytes(text: string, source: SubmitSource = "app"): string[] {
-  const body = text.replace(/\s+$/, "");
+  const body = submitBody(text, source);
   if (source === "user" || body.includes("\n")) return submitPasteBytes(body);
   return [`${body}\r`];
 }
@@ -446,9 +446,8 @@ export function submitBytes(text: string, source: SubmitSource = "app"): string[
  * **제출에 성공하고도 경고가 뜬다**(codex K2). 보내는 쪽과 확인하는 쪽이 같은
  * 함수를 통과해야 그 어긋남이 생기지 않는다.
  */
-export function submitBody(text: string, source: SubmitSource = "app"): string {
-  const body = text.replace(/\s+$/, "");
-  return source === "user" || body.includes("\n") ? pasteBody(body) : body;
+export function submitBody(text: string, _source: SubmitSource = "app"): string {
+  return terminalSafe(text).replace(/\s+$/, "");
 }
 
 /**
@@ -947,7 +946,7 @@ export function extractLatestPromptBlock(
  */
 export function bracketedPaste(text: string): string {
   const ESC = "\x1b";
-  return `${ESC}[200~${pasteBody(text)}${ESC}[201~`;
+  return `${ESC}[200~${terminalSafe(text)}${ESC}[201~`;
 }
 
 /**
@@ -966,17 +965,6 @@ export type InjectWrite = { kind: "fill"; bytes: string } | { kind: "submit"; te
 
 export function injectWrite(req: { text: string; mode?: "submit" | "fill" }): InjectWrite {
   return req.mode === "fill" ? { kind: "fill", bytes: bracketedPaste(req.text) } : { kind: "submit", text: req.text };
-}
-
-/**
- * 붙여넣기로 감쌀 때 본문에 실제로 가해지는 정리 — 종료 시퀀스 제거 + 개행 정규화.
- *
- * {@link bracketedPaste}에서 떼어낸 이유는 **제출 확인이 같은 전처리를 봐야**
- * 하기 때문이다: 전송되는 것은 정리된 본문인데 확인은 원문과 대조하면, 본문 앞에
- * 제어열이 들어 있는 순간 둘이 어긋나 제출에 성공하고도 경고가 뜬다(codex K2).
- */
-function pasteBody(text: string): string {
-  return text.replace(/\x1b\[20[01]~/g, "").replace(/\r\n?/g, "\n");
 }
 
 /**

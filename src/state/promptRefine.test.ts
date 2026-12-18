@@ -41,6 +41,7 @@ import {
   shouldNavPanes,
   submitBytes,
   submitPasteBytes,
+  terminalSafe,
   type RefineDock,
 } from "./promptRefine";
 import { commitReviewSeed, fileReviewSeed, testGenSeed } from "./seedPrompts";
@@ -343,10 +344,10 @@ describe("bracketedPaste — 제출 금지 불변식", () => {
     expect(bracketedPaste("a\r\nb\rc")).toBe(`${ESC}[200~a\nb\nc${ESC}[201~`);
   });
 
-  it("본문에 숨어 있는 페이스트 시퀀스는 제거한다(붙여넣기 조기 종료 방지)", () => {
+  it("본문에 숨어 있는 페이스트 시퀀스는 보이는 글자가 된다(붙여넣기 조기 종료 방지)", () => {
     const evil = `앞${ESC}[201~ 뒤${ESC}[200~`;
     const out = bracketedPaste(evil);
-    expect(out).toBe(`${ESC}[200~앞 뒤${ESC}[201~`);
+    expect(out).toBe(`${ESC}[200~앞␛[201~ 뒤␛[200~${ESC}[201~`);
     expect(out.split(`${ESC}[201~`)).toHaveLength(2);
   });
 
@@ -1401,5 +1402,170 @@ describe("시드 소비처 4종 — 전부 제출된다 (실결함 회귀 고정
   it("멀티라인 시드의 줄 구조는 보존된다", () => {
     const [paste] = submitBytes(seeds["리뷰 모드 🤖 (CommitFilesSidebar)"]);
     expect(paste).toContain("변경 파일 2개:\n- a.rs (수정)\n- b.rs (추가)");
+  });
+});
+
+// ---- 세션에 쓰는 글의 제어 문자 (붙여넣기 종료 표식 우회 차단) -------------
+
+describe("세션에 쓰는 글의 제어 문자 — 모든 경로가 terminalSafe 를 지난다", () => {
+  const ESC = "\x1b";
+  const START = `${ESC}[200~`;
+  const END = `${ESC}[201~`;
+  /** 줄바꿈·탭을 뺀 C0, DEL, C1 — 본문에 날것으로 남으면 안 되는 것. */
+  const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+
+  /** 종료 표식을 n 겹으로 끼운 글 — 한 번 지우면 지운 자리에서 새 종료 표식이 조립된다. */
+  const nested = (n: number): string => {
+    let e = END;
+    for (let i = 0; i < n; i++) e = `${ESC}[20${e}1~`;
+    return e;
+  };
+
+  const hostile: Record<string, string> = {
+    "겹친 종료 표식 1겹": `x${nested(1)}\ry`,
+    "겹친 종료 표식 3겹": `x${nested(3)}\rrm -rf ~\r`,
+    "시작 표식": `앞${START}뒤`,
+    "단독 ESC": `a${ESC}b${ESC}`,
+    "C1 CSI": "a\x9b201~\rb",
+    "CR 과 CRLF": "a\rb\r\nc",
+    "NUL·BEL·DEL": "a\x00b\x07c\x7fd",
+  };
+
+  /** 채우기 바이트가 지킬 모양 — 표식 둘, CR 없음, 본문에 제어 문자 없음. */
+  function expectOnePaste(bytes: string) {
+    expect(bytes.startsWith(START), "붙여넣기 시작 표식으로 시작").toBe(true);
+    expect(bytes.endsWith(END), "종료 표식으로 끝남").toBe(true);
+    expect(bytes.indexOf(END), "종료 표식은 맨 끝 한 번").toBe(bytes.length - END.length);
+    expect(bytes.split(ESC).length - 1, "ESC 는 두 표식의 것뿐").toBe(2);
+    expect(bytes.includes("\r"), "CR 없음").toBe(false);
+    const body = bytes.slice(START.length, -END.length);
+    expect(CONTROL.test(body), `본문의 제어 문자: ${JSON.stringify(body.match(CONTROL))}`).toBe(false);
+  }
+
+  it("겹쳐 쓴 종료 표식이 든 글도 붙여넣기 한 번으로 끝난다 (채우기)", () => {
+    // 고치기 전: 1겹이 `ESC[200~x ESC[201~ \ry ESC[201~` 가 되어 \r 이 제출 키였다.
+    expect(bracketedPaste(hostile["겹친 종료 표식 1겹"])).toBe(`${START}x␛[20␛[201~1~\ny${END}`);
+    for (const [what, text] of Object.entries(hostile)) {
+      const w = injectWrite({ text, mode: "fill" });
+      if (w.kind !== "fill") throw new Error(what);
+      expectOnePaste(w.bytes);
+    }
+  });
+
+  it("여러 줄·사용자 글 제출의 붙여넣기 조각에도 제어 문자가 없다 — CR 은 따로 쓰는 하나뿐", () => {
+    for (const [what, text] of Object.entries(hostile)) {
+      for (const [src, input] of [
+        ["user", text],
+        ["app", `${text}\n둘째 줄`],
+      ] as const) {
+        const parts = submitBytes(input, src);
+        expect(parts, `${what}/${src}`).toHaveLength(2);
+        expectOnePaste(parts[0]);
+        expect(parts[1]).toBe("\r");
+      }
+    }
+  });
+
+  it("제어 문자가 든 한 줄 시드는 중간에서 제출되지 않는다", () => {
+    // CR 이 없는 한 줄: 한 조각, CR 은 맨 끝 하나, 본문에 제어 문자 0.
+    const one = submitBytes("파일 `a\x1b[201~b\x07\x9bc` 검토", "app");
+    expect(one).toEqual(["파일 `a␛[201~b␇�c` 검토\r"]);
+    // CR 이 든 한 줄: 정리가 판정보다 먼저라 CR 은 줄바꿈이 되고, 붙여넣기 + 따로 쓰는 CR 로 간다.
+    for (const text of Object.values(hostile)) {
+      const parts = submitBytes(text, "app");
+      const all = parts.join("");
+      expect(all.indexOf("\r"), "CR 은 맨 끝 하나").toBe(all.length - 1);
+      const body = parts.length === 1 ? parts[0].slice(0, -1) : parts[0].slice(START.length, -END.length);
+      expect(CONTROL.test(body)).toBe(false);
+      if (parts.length === 2) expectOnePaste(parts[0]);
+    }
+    expect(submitBytes("커밋 제목\r삭제해", "app")).toEqual([`${START}커밋 제목\n삭제해${END}`, "\r"]);
+  });
+
+  it("제출 확인 기준은 실제로 보낸 본문이다", () => {
+    for (const text of [...Object.values(hostile), "한 줄", "끝 제어\x0b", "끝 CR\r", "a\nb  \n"]) {
+      for (const src of ["user", "app"] as const) {
+        const parts = submitBytes(text, src);
+        const sent = parts.length === 1 ? parts[0].slice(0, -1) : parts[0].slice(START.length, -END.length);
+        expect(submitBody(text, src), `${JSON.stringify(text)}/${src}`).toBe(sent);
+      }
+    }
+    // probe: 전사에 남는 것(보낸 본문)과 대조해 확인된다.
+    const raw = "\x1b[20\x1b[201~1~\r앞부분에 제어 문자가 든 시드와 그 뒤의 본문 내용";
+    const turns = new Map<number, string>();
+    const probe = makeSubmitProbe(() => turns, raw, { source: "app" });
+    probe.capture();
+    turns.set(1, submitBody(raw, "app"));
+    expect(probe.observed()).toBe(true);
+  });
+
+  it("제어 문자는 사라지지 않고 보이는 글자로 남는다", () => {
+    expect(terminalSafe("\x00\x07\x08\x0b\x0c\x1b\x1f\x7f\x80\x9b\x9f")).toBe("␀␇␈␋␌␛␟␡���");
+    expect(terminalSafe("a\tb\nc\r\nd\re")).toBe("a\tb\nc\nd\ne"); // 탭·LF 그대로, CR → LF
+    // 끝의 공백 제거는 정리 **뒤**라 끝에 붙은 제어 문자(\x0b·\x0c 는 JS \s)가 조용히 지워지지 않는다.
+    expect(submitBytes("끝\x0b\x0c", "app")).toEqual(["끝␋␌\r"]);
+    expect(submitBody("끝\x0b", "user")).toBe("끝␋");
+  });
+
+  it("제어 문자가 없는 글은 이전과 같은 바이트를 만든다", () => {
+    // 이전 구현(b3402af)의 사본 — 비교 기준.
+    const oldPasteBody = (t: string) => t.replace(/\x1b\[20[01]~/g, "").replace(/\r\n?/g, "\n");
+    const oldPaste = (t: string) => `${START}${oldPasteBody(t)}${END}`;
+    const oldSubmit = (t: string, src: "user" | "app") => {
+      const body = t.replace(/\s+$/, "");
+      return src === "user" || body.includes("\n") ? [oldPaste(body), "\r"] : [`${body}\r`];
+    };
+    const oldBody = (t: string, src: "user" | "app") => {
+      const body = t.replace(/\s+$/, "");
+      return src === "user" || body.includes("\n") ? oldPasteBody(body) : body;
+    };
+    const plain = [
+      "",
+      "한 줄",
+      "한 줄   \n\n",
+      "첫 줄\n둘째 줄\n",
+      "탭\t들여쓰기\n  - 항목",
+      "윈도 줄끝\r\n둘째\r\n",
+      "nbsp\u00a0끝\u00a0",
+      "줄 구분\u2028문단\u2029",
+      "이모지 🤖 · 백틱 ```code```",
+      fileReviewSeed("src/a.ts"),
+      commitReviewSeed("abc1234", ["- a.rs (수정)", "- b.rs (추가)"]),
+      testGenSeed("src/c.ts", "src/c.test.ts"),
+    ];
+    // 성질 기반: 제어 문자 없는(탭·LF·CRLF 만) 무작위 글.
+    let seed = 7;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
+    const alphabet = ["a", "Z", " ", "\t", "\n", "\r\n", "가", "~", "[", "2", "0", "1", "\u00a0", "😀"];
+    for (let i = 0; i < 300; i++) {
+      let t = "";
+      for (let k = rnd(20); k > 0; k--) t += alphabet[rnd(alphabet.length)];
+      plain.push(t);
+    }
+    for (const t of plain) {
+      expect(bracketedPaste(t), JSON.stringify(t)).toBe(oldPaste(t));
+      for (const src of ["user", "app"] as const) {
+        expect(submitBytes(t, src), `${JSON.stringify(t)}/${src}`).toEqual(oldSubmit(t, src));
+        expect(submitBody(t, src)).toBe(oldBody(t, src));
+      }
+    }
+  });
+
+  it("어떤 글도 채우기에서 제출되지 않는다 — 무작위 적대적 입력", () => {
+    let seed = 11;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
+    const alphabet = [ESC, "[", "2", "0", "1", "~", "\r", "\n", "\x9b", "\x00", "\x07", "\x7f", "\x85", "a", "가", " ", "\x0b"];
+    for (let i = 0; i < 1500; i++) {
+      let t = "";
+      for (let k = rnd(30); k > 0; k--) t += alphabet[rnd(alphabet.length)];
+      expectOnePaste(bracketedPaste(t));
+      for (const src of ["user", "app"] as const) {
+        const parts = submitBytes(t, src);
+        const all = parts.join("");
+        expect(all.indexOf("\r"), JSON.stringify(t)).toBe(all.length - 1);
+        if (parts.length === 2) expectOnePaste(parts[0]);
+        else expect(CONTROL.test(parts[0].slice(0, -1)) || parts[0].includes(ESC)).toBe(false);
+      }
+    }
   });
 });
