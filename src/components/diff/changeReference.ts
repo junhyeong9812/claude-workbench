@@ -1,6 +1,7 @@
 import type { GitScope, TimelineScope } from "../../state/reviewScope";
 import type { CompareFile, CompareList, CompareRev, ComparePair } from "./compare";
 import { lineHunks, splitLines, type LineHunk } from "./lineDiff";
+import { terminalSafe } from "../../state/promptRefine";
 
 /**
  * The reference a review tab's "이 변경에 대해 묻기" puts into a session's input
@@ -59,8 +60,9 @@ export type ReferenceSource =
 /**
  * A one-line field (a path, a name, a label, a hash) with its line breaks and
  * tabs shown as visible stand-ins (␊ ␍ ␉) — else a file named `a\n변경 id: x`
- * would put a line of its own into the reference. {@link terminalSafe} keeps LF
- * and TAB (an excerpt is many lines); a one-line field must not.
+ * would put a line of its own into the reference. `terminalSafe` (promptRefine —
+ * the one rule for text written into a session) keeps LF and TAB (an excerpt is
+ * many lines); a one-line field must not.
  */
 const one = (s: string): string => s.replace(/[\t\n\r]/g, (c) => String.fromCharCode(0x2400 + c.charCodeAt(0)));
 
@@ -162,22 +164,6 @@ function excerptBlock(lines: readonly string[], lang = ""): string[] {
   const capped = capExcerpt(lines);
   const f = fence(capped.join("\n"));
   return [`${f}${lang}`, ...capped, f];
-}
-
-/**
- * Make `text` safe to put inside a bracketed paste: every control character
- * except newline and tab becomes a visible stand-in (C0 → its Control Pictures
- * glyph ␛ ␍ …, DEL → ␡, C1 → �), CRLF and lone CR become a newline. File
- * contents are untrusted bytes — an ESC could end the paste (`ESC[201~`) or start
- * a key sequence, and a CR is the submit key; after this none is left, so no
- * sequence can form from what remains.
- */
-export function terminalSafe(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => {
-    const code = c.charCodeAt(0);
-    if (code < 0x20) return String.fromCharCode(0x2400 + code);
-    return code === 0x7f ? "␡" : "�";
-  });
 }
 
 /** The selected lines as excerpt lines (the selection's text, its terminator dropped). */

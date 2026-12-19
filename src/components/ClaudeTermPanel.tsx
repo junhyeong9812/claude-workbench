@@ -69,6 +69,7 @@ import {
   sendBlockReason,
   shouldNavPanes,
   submitBytes,
+  singleLineSubmitBytes,
   type SeedFireInfo,
   type SeedGate,
   type SeedScheduler,
@@ -399,7 +400,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
    *
    * 바이트를 무엇으로 할지는 순수 규칙이 정한다({@link submitBytes}) — `source`가
    * 인코딩 정책을 가른다: 사용자가 쓴 글은 길이와 무관하게 붙여넣기로 감싸고,
-   * 앱이 만든 시드는 단일행이면 `\r` 한 조각으로 끝낸다. 여기가 책임지는 것은 그
+   * 앱이 만든 시드는 줄바꿈·탭이 없는 단일행일 때만 `\r` 한 조각으로 끝낸다. 여기가 책임지는 것은 그
    * 계약의 실행부다 — **조각 사이에 지연을 두고 각각 따로 쓴다**. 두 조각을 한
    * write에 합치면 CR이 붙여넣기 본문으로 먹혀 제출되지 않는다(실측).
    *
@@ -476,8 +477,9 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
    *
    * 실측(같은 날): claude TUI는 `\r`만 제출로 읽고 — `\n`은 소프트 개행이다 —
    * 그나마도 입력 버퍼가 **한 줄일 때만** 제출된다. 그래서 시드는 한 줄이고
-   * (`refineSeedPrompt`), 개행이 섞여 들어와도 공백으로 접어 계약을 지킨다. */
-  const submitSingleLine = (text: string) => writeToSession(`${text.replace(/\s*\n\s*/g, " ")}\r`);
+   * (`refineSeedPrompt`), 개행이 섞여 들어와도 공백으로 접어 계약을 지킨다. 바이트는
+   * 순수 규칙이 정한다(`promptRefine.singleLineSubmitBytes` — 제어 문자 정리 포함). */
+  const submitSingleLine = (text: string) => writeToSession(singleLineSubmitBytes(text));
 
   /**
    * [시드 재주입] — 자동 주입이 빗나갔을 때 사용자가 직접 누르는 길.
@@ -567,7 +569,11 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       try {
         // "fill" = 프롬프트 정리 [적용]·리뷰 "묻기" — 입력창에 **채우기만** 한다:
         // bracketed paste 한 번, CR 없음(`promptRefine.injectWrite`/`bracketedPaste`가
-        // 그 불변식을 소유하고 테스트가 쓰일 바이트로 고정한다). 실측(2026-08-05,
+        // 그 불변식을 소유하고 테스트가 쓰일 바이트로 고정한다). 본문의 제어 문자는
+        // 두 길 모두 `promptRefine.terminalSafe`가 보이는 글자로 바꾼다 — 본문이
+        // 붙여넣기를 끝낼 수 없다. 붙여넣기로 감싸지 않는 한 줄 제출은 탭(=Tab 키)도
+        // 남기지 않는다(탭이 있으면 감싼다 — `submitBytes`). 그래서 본문이 키 입력·제출이
+        // 될 수 없다. 실측(2026-08-05,
         // claude CLI 2.1.222): 이 형태로 여러 줄을 넣으면 입력창에 그대로 채워지고
         // 전사 파일조차 생기지 않는다(=제출 안 됨). 그 밖(시드·개발 모드 ✓확인)은 **제출**이다.
         const w = injectWrite(req);

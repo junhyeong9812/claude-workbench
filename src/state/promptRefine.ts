@@ -22,6 +22,21 @@
  *        입력창에 채워지고 **제출되지 않음**(전사 파일 자체가 생기지 않음).
  *    즉 폴백 사다리(ESC+Enter 치환·클립보드)는 필요 없었다. CR을 붙이지 않는 것이
  *    이 모듈의 불변식이고, 그래서 `bracketedPaste`는 CR을 절대 만들지 않는다.
+ *
+ * 그리고 세 가지 모두의 바탕인 규칙 하나: **앱이 세션에 쓰는 글(채우기·제출·시드·
+ * 리뷰 "묻기")은 전부 {@link terminalSafe}를 지난다** — 줄바꿈·탭 외의 제어 문자는
+ * 보이는 글자(␛ ␍ ␀ … · ␡ · �)가 되고 CR·CRLF 는 LF 가 된다. 지우지 않고 바꾸는
+ * 이유는 원문에 무엇이 있었는지 입력창에서 보이게 하기 위해서다. 본문에 ESC 와 CR 이
+ * 하나도 남지 않으므로 본문이 붙여넣기를 중간에 끝내지(`ESC[201~` — 겹쳐 써서
+ * 조립하는 것까지) 못한다. 붙여넣기 표식만 지우던 예전 정리는 겹쳐 쓴 표식
+ * (`ESC[20` + `ESC[201~` + `1~`)을 지운 자리에서 새 종료 표식을 만들었다.
+ * 정리가 남기는 LF·탭은 **붙여넣기 안에서만** 글자다 — 감싸지 않고 쓰는 길(한 줄 앱
+ * 시드 · 정리 세션 규약 시드)에서는 LF 는 소프트 개행, 탭은 Tab 키가 되므로 그 길은
+ * 둘 다 남기지 않는다(한 줄 앱 시드는 탭이 있으면 감싸고 — {@link submitBytes} —
+ * 규약 시드는 공백으로 접는다 — {@link singleLineSubmitBytes}). 그래서 **입력창이 떠
+ * 있을 때는** 어느 길에서도 본문이 키 입력·제출이 되지 않는다. 대화 상자(권한 승인·
+ * 선택 메뉴)가 떠 있으면 표식이 붙여넣기로 인식되지 않을 수 있고, 그 영역은 blocked
+ * 게이트가 막는다({@link applyBlockReason}).
  */
 import { findPanelById } from "./surfaceRegistry";
 
@@ -419,10 +434,22 @@ export type SubmitSource =
  *   글에는 무엇이든 있을 수 있고(ESC·제어문자·붙여온 터미널 출력), 감싸지 않고
  *   흘리면 그 바이트가 본문이 아니라 **키 입력**으로 해석된다. 한 줄짜리라고
  *   raw로 보내면 그 보호가 길이에 따라 있다 없다 하는 셈이라, 짧은 메모 하나가
- *   보호를 잃는다(codex J1). `bracketedPaste`가 종료 시퀀스를 제거하므로
- *   본문이 붙여넣기를 중간에 끊고 나올 수도 없다.
- * - `"app"` — 시드는 코드가 만든 템플릿이고 모양을 안다. 단일행이면 `\r` 한
- *   조각으로 끝내 300ms 지연과 붙여넣기 왕복을 아낀다(가장 흔한 경로다).
+ *   보호를 잃는다(codex J1).
+ * - `"app"` — 시드는 코드가 만든 템플릿이라 모양(줄 수)을 안다. 단일행이면 `\r` 한
+ *   조각으로 끝내 300ms 지연과 붙여넣기 왕복을 아낀다(가장 흔한 경로다). 다만
+ *   템플릿에 끼워 넣는 값(파일 경로·커밋 제목)은 코드가 고른 글이 아니다 — 그래서
+ *   "모양을 안다"는 것은 바이트를 그대로 흘려도 된다는 뜻이 아니고, 본문은 출처와
+ *   무관하게 {@link terminalSafe}를 지난다({@link submitBody}). 또 붙여넣기로 감싸지
+ *   않는 한 조각에는 **탭도 남기지 않는다**: 정리는 탭을 글자로 두지만, 껍데기 밖의
+ *   탭은 글자가 아니라 **Tab 키**(claude TUI 의 자동완성 수락·모드 전환일 수 있다)다.
+ *   그래서 탭이 든 한 줄 글은 붙여넣기로 감싸 보낸다 — 탭은 글자로 보존된다. 두
+ *   조각이 되므로 여러 줄 글과 똑같이 제출이 {@link REFINE_SUBMIT_CR_DELAY} 만큼
+ *   늦어지고, 둘째 조각(CR)을 못 쓰면 "Enter를 눌러 주세요" 안내가 뜬다.
+ *
+ * 순서가 계약이다: **정리 → 끝 공백 제거 → 단일행 판정(줄바꿈·탭 없음)**. 정리가 판정보다 먼저라야
+ * 본문 안의 단독 CR(정리 뒤 LF)이 한 줄 시드를 중간에서 제출하지 못하고 멀티라인
+ * 붙여넣기로 간다. 끝 공백 제거가 정리보다 뒤라야 끝에 붙은 제어 문자(JS `\s`에
+ * 드는 `\x0b`·`\x0c`)가 조용히 지워지지 않고 보이는 글자로 남는다.
  *
  * 끝의 공백·개행은 떼고 판정·전송한다. 단일행 본문에 개행이 하나라도 남아 있으면
  * 그 순간 "멀티라인 버퍼 + CR" = 미제출로 떨어지기 때문이다(문안은 그대로 —
@@ -432,23 +459,42 @@ export type SubmitSource =
  * 각각 따로** 써야 한다.
  */
 export function submitBytes(text: string, source: SubmitSource = "app"): string[] {
-  const body = text.replace(/\s+$/, "");
-  if (source === "user" || body.includes("\n")) return submitPasteBytes(body);
+  const body = submitBody(text, source);
+  if (source === "user" || body.includes("\n") || body.includes("\t")) return submitPasteBytes(body);
   return [`${body}\r`];
+}
+
+/**
+ * 정리 세션의 규약 시드를 **한 줄로 접어 붙여넣기 없이** 제출하는 바이트 — 한 조각.
+ *
+ * {@link submitBytes}와 따로 있는 이유: 이 시드는 대화를 시작시켜야 하고, CR 이
+ * 제출로 동작하는 것은 입력 버퍼가 한 줄일 때뿐이라(실측) 줄바꿈을 공백으로 접어
+ * `\r` 한 조각으로 보내는 것이 이 길의 기존 규약이다(두 길을 합치면 제출 정책이 바뀐다).
+ * 본문은 먼저 {@link terminalSafe}를 지난다 — CR 은 LF 가 되어 접기에서 공백이 되고,
+ * 그 밖의 제어 문자는 보이는 글자가 되므로 `\r`은 맨 끝 하나뿐이다. 붙여넣기로
+ * 감싸지 않으므로 **탭도 줄바꿈처럼 공백으로 접는다** — 껍데기 밖의 탭은 글자가 아니라
+ * Tab 키다. 접기는 줄바꿈·탭과 그 양옆의 공백을 묶어 공백 하나로 바꾸고, 그 밖의 앞뒤
+ * 공백은 예전처럼 둔다(제어 문자·탭이 없는 시드의 바이트는 그대로).
+ */
+export function singleLineSubmitBytes(text: string): string {
+  return `${terminalSafe(text).replace(/\s*[\n\t]\s*/g, " ")}\r`;
 }
 
 /**
  * 이 본문이 세션에 **실제로 들어가는 형태** — {@link submitBytes}가 보낼 것에서
  * 제출 키(CR)와 붙여넣기 껍데기를 뺀 알맹이.
  *
- * 제출 확인이 전사와 대조할 기준이다. 확인이 원문을 들고 비교하면, 붙여넣기가
- * 정리해 버리는 것(종료 시퀀스·CRLF)이 본문 앞부분에 있는 순간 둘이 어긋나
- * **제출에 성공하고도 경고가 뜬다**(codex K2). 보내는 쪽과 확인하는 쪽이 같은
- * 함수를 통과해야 그 어긋남이 생기지 않는다.
+ * 제출 확인이 전사와 대조할 기준이다. 확인이 원문을 들고 비교하면, 정리가 바꾸는
+ * 것(제어 문자·CRLF)이 본문 앞부분에 있는 순간 둘이 어긋나 **제출에 성공하고도
+ * 경고가 뜬다**(codex K2). 그래서 {@link submitBytes}는 이 함수가 만든 본문을
+ * 그대로 보낸다 — 보내는 쪽과 확인하는 쪽이 같은 함수를 통과한다.
+ *
+ * 출처(`_source`)는 본문을 바꾸지 않는다: 두 출처 모두 같은 정리를 지난다(출처가
+ * 가르는 것은 감쌀지뿐 — {@link submitBytes}). 붙여넣기 경로에서
+ * {@link bracketedPaste}가 한 번 더 정리해도 결과는 같다(정리는 멱등이다).
  */
-export function submitBody(text: string, source: SubmitSource = "app"): string {
-  const body = text.replace(/\s+$/, "");
-  return source === "user" || body.includes("\n") ? pasteBody(body) : body;
+export function submitBody(text: string, _source: SubmitSource = "app"): string {
+  return terminalSafe(text).replace(/\s+$/, "");
 }
 
 /**
@@ -941,13 +987,15 @@ export function extractLatestPromptBlock(
 /**
  * bracketed paste 시퀀스로 감싼 주입 바이트 문자열 — **끝에 CR/LF 없음**.
  *
- * 이 함수가 제출 금지 불변식의 실행부다(모듈 주석의 실측 참조). 본문에 종료
- * 시퀀스가 들어 있으면 붙여넣기가 중간에 끝나고 나머지가 키 입력으로 해석되므로
- * 제거한다 — 남은 개행이 CR로 오해될 여지를 원천에서 없앤다.
+ * 이 함수가 제출 금지 불변식의 실행부다(모듈 주석의 실측 참조). 본문은
+ * {@link terminalSafe}를 지나므로 ESC 는 두 표식의 것뿐이고 CR 은 없다 — 본문이
+ * 붙여넣기를 중간에 끝내 나머지를 키 입력으로 만들 수 없고, 개행이 CR 로 오해될
+ * 여지도 없다. 표식을 따로 지우지 않는 것은 ESC 가 남지 않으면 표식이 생길 수 없기
+ * 때문이다(본문의 `ESC[201~`은 `␛[201~`이라는 글자로 보인다).
  */
 export function bracketedPaste(text: string): string {
   const ESC = "\x1b";
-  return `${ESC}[200~${pasteBody(text)}${ESC}[201~`;
+  return `${ESC}[200~${terminalSafe(text)}${ESC}[201~`;
 }
 
 /**
@@ -969,14 +1017,25 @@ export function injectWrite(req: { text: string; mode?: "submit" | "fill" }): In
 }
 
 /**
- * 붙여넣기로 감쌀 때 본문에 실제로 가해지는 정리 — 종료 시퀀스 제거 + 개행 정규화.
+ * 앱이 세션에 쓰는 글의 정리 — **한 벌**. 채우기({@link bracketedPaste})·제출
+ * ({@link submitBytes}·{@link submitBody} — 단일행 시드 포함 · 정리 세션 시드의
+ * {@link singleLineSubmitBytes})·리뷰 "묻기"
+ * (`changeReference`)가 모두 이것을 지난다.
  *
- * {@link bracketedPaste}에서 떼어낸 이유는 **제출 확인이 같은 전처리를 봐야**
- * 하기 때문이다: 전송되는 것은 정리된 본문인데 확인은 원문과 대조하면, 본문 앞에
- * 제어열이 들어 있는 순간 둘이 어긋나 제출에 성공하고도 경고가 뜬다(codex K2).
+ * Make `text` safe to put inside a bracketed paste: every control character
+ * except newline and tab becomes a visible stand-in (C0 → its Control Pictures
+ * glyph ␛ ␍ …, DEL → ␡, C1 → �), CRLF and lone CR become a newline. File
+ * contents are untrusted bytes — an ESC could end the paste (`ESC[201~`) or start
+ * a key sequence, and a CR is the submit key; after this none is left, so no
+ * sequence can form from what remains. Idempotent (its output has no control
+ * character but LF and TAB).
  */
-function pasteBody(text: string): string {
-  return text.replace(/\x1b\[20[01]~/g, "").replace(/\r\n?/g, "\n");
+export function terminalSafe(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => {
+    const code = c.charCodeAt(0);
+    if (code < 0x20) return String.fromCharCode(0x2400 + code);
+    return code === 0x7f ? "␡" : "�";
+  });
 }
 
 /** [적용] 가능 여부 판정에 필요한 사실들 (전부 호출부가 관측해 넘긴다). */
