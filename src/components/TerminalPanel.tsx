@@ -11,6 +11,8 @@ import { TermSettingsButton } from "./TermSettingsButton";
 import type { TerminalOutputEvent, SnapshotResult } from "../types";
 import { decodePtyData, ptyEventName, pushPendingCapped } from "./pty";
 import { errText } from "../utils/error";
+import { attachOsc52, writeSystemClipboard } from "../utils/terminalClipboard";
+import { attachMouseSelection } from "../utils/terminalMouseSelection";
 
 /** Params attached to a terminal panel. `sessionId` is persisted into the
  * dockview layout so a remount (tab/project switch) re-attaches the same PTY.
@@ -112,6 +114,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalParams>) {
     fitRef.current = fit;
     term.loadAddon(fit);
     term.open(host);
+    const detachMouseSelection = attachMouseSelection(host, term);
     try {
       fit.fit();
     } catch {
@@ -125,6 +128,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalParams>) {
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
     let unlistenSsh: UnlistenFn | undefined;
+    let detachOsc52: (() => void) | undefined;
     let sessionId: number | null = null;
     let lastApplied = 0;
     let ready = false;
@@ -344,6 +348,13 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalParams>) {
 
       // 3) Drain buffered chunks (skipping any already in the snapshot), go live.
       await healDroppedGap();
+      if (disposed) return;
+      // 재생(스냅샷)을 모두 쓴 뒤, 새 출력을 쓰기 전 — 옛 복사 신호는 듣지 않는다.
+      // SSH의 프로그램은 다른 PC의 것이라 이 PC의 클립보드에 쓰지 못한다.
+      detachOsc52 = attachOsc52(term, {
+        allowWrite: !isSsh,
+        writeClipboard: writeSystemClipboard,
+      });
       ready = true;
       for (const ev of pending) applyLive(ev);
       pending.length = 0;
@@ -385,6 +396,8 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalParams>) {
       disposed = true;
       ro.disconnect();
       onData.dispose();
+      detachOsc52?.();
+      detachMouseSelection();
       onResize.dispose();
       if (unlisten) unlisten();
       if (unlistenSsh) unlistenSsh();

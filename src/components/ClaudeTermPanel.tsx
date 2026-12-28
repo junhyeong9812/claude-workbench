@@ -10,6 +10,9 @@ import {
 import { ViewModeToggle } from "./ViewModeToggle";
 import { errText } from "../utils/error";
 import { hasNonAscii, needsGtkImeWorkaround, replacementToPty } from "../utils/imeWorkaround";
+import { attachOsc52, attachPaste, writeSystemClipboard } from "../utils/terminalClipboard";
+import { attachMouseSelection } from "../utils/terminalMouseSelection";
+import { handleShiftEnter } from "../utils/terminalShiftEnter";
 import type { TerminalOutputEvent, SnapshotResult } from "../types";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Terminal } from "@xterm/xterm";
@@ -911,6 +914,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
     fitRef.current = fit;
     term.loadAddon(fit);
     term.open(host);
+    const detachMouseSelection = attachMouseSelection(host, term);
     termRef.current = term;
     try {
       fit.fit();
@@ -930,7 +934,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
         navPane(e.key === "ArrowRight" ? 1 : -1);
         return false;
       }
-      return true;
+      return !handleShiftEnter(term, e);
     });
 
     // Korean/CJK IME fix (attempt 2): in WebKitGTK, xterm's `onData` fires for
@@ -1018,6 +1022,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
     let unlistenTl: UnlistenFn | undefined;
     let unlistenDriver: UnlistenFn | undefined;
     let unlistenClosed: UnlistenFn | undefined;
+    let detachOsc52: (() => void) | undefined;
     let sessionId: number | null = null;
     let lastApplied = 0;
     let ready = false;
@@ -1322,6 +1327,10 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       // 대기 중인 주입 요청을 깨우는 신호 (리뷰 #2).
       if (!disposed) setSessionOpened(sessionId != null);
       await healDroppedGap();
+      if (disposed) return;
+      // 재생(스냅샷)을 모두 쓴 뒤, 새 출력을 쓰기 전 — 옛 복사 신호는 듣지 않는다.
+      // 이 패널의 PTY는 언제나 이 PC의 claude다(`claude_open_or_attach`).
+      detachOsc52 = attachOsc52(term, { allowWrite: true, writeClipboard: writeSystemClipboard });
       ready = true;
       for (const ev of pending) applyLive(ev);
       pending.length = 0;
@@ -1444,6 +1453,21 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       const bytes = Array.from(new TextEncoder().encode(d));
       invoke("claude_write", { id: sessionId, data: bytes }).catch(() => {});
     });
+    // 붙여넣기는 onData를 지나지 않는다 — 위의 비ASCII 버리기에 걸리지 않게.
+    const detachPaste =
+      ta &&
+      attachPaste(ta, {
+        canWrite: () => sessionId != null && !inputLockedRef.current && isDriverRef.current,
+        send: (d) => {
+          scanOrigin = "live";
+          blockedScanner.trigger("live");
+          // xterm이 사용자 입력마다 하는 일 — onData를 거치지 않으니 여기서 한다.
+          term.scrollToBottom();
+          term.clearSelection();
+          const bytes = Array.from(new TextEncoder().encode(d));
+          invoke("claude_write", { id: sessionId, data: bytes }).catch(() => {});
+        },
+      });
     const onResize = term.onResize(() => {
       if (sessionId == null) return;
       // 퇴화 크기는 PTY로 내보내지 않는다(백스톱). 어떤 실제 레이아웃도 두 자리
@@ -1500,6 +1524,9 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       blockedScanner.cancel();
       ro.disconnect();
       onData.dispose();
+      detachPaste?.();
+      detachOsc52?.();
+      detachMouseSelection();
       onResize.dispose();
       if (unlistenTerm) unlistenTerm();
       if (unlistenTl) unlistenTl();

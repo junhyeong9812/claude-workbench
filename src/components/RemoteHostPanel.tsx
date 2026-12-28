@@ -89,6 +89,7 @@ import {
 } from "../state/remoteHostData";
 import { decodePtyData, ptyEventName, pushPendingCapped } from "./pty";
 import { errText } from "../utils/error";
+import { attachMouseSelection } from "../utils/terminalMouseSelection";
 import { xtermTheme } from "./xtermTheme";
 import type { SnapshotResult, TerminalOutputEvent, TimelineItem } from "../types";
 import { AGENT_BADGE, KIND_LABEL } from "./TimelineView";
@@ -1498,6 +1499,7 @@ function RemoteTerminalView({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
+    const detachMouseSelection = attachMouseSelection(el, term);
     try {
       fit.fit();
     } catch {
@@ -1640,6 +1642,7 @@ function RemoteTerminalView({
       window.clearTimeout(settle);
       ro.disconnect();
       onData.dispose();
+      detachMouseSelection();
       onResize.dispose();
       unOutput?.();
       term.dispose();
