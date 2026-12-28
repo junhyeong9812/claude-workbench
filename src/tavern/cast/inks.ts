@@ -1,5 +1,5 @@
-// 캐릭터의 물감. 장면에 이미 있는 색을 먼저 쓰고, 새 색은 살색 셋과 망토 네 가지(넷씩)뿐이다.
-import { BOTTLES, CLOTH, FIRE, GOLD, IRON, LEAF, PLASTER, SKIN, STONE, TIMBER, WOOD } from "../colors";
+// 캐릭터의 물감. 장면에 이미 있는 색을 먼저 쓰고, 새 색은 살색 셋, 망토 네 가지(넷씩), 눈빛 하나뿐이다.
+import { BOTTLES, CLOTH, EYE, FIRE, GOLD, IRON, LEAF, PLASTER, SKIN, STONE, TIMBER, WOOD } from "../colors";
 
 export const INK = TIMBER[0];
 
@@ -29,4 +29,10 @@ export const LETTERS: Record<string, [ramp: number[], step: number]> = {
   // 불빛: 스스로 빛난다
   Y: [FIRE, 2], W: [FIRE, 3],
   f: [WOOD, 6], F: [WOOD, 8],
+  // 눈빛. 빛을 받지 않아 밤에도 눈이 보인다
+  e: [[EYE], 0],
 };
+
+/** 테두리로 쓰는 단계. 여기 없는 물감은 가장 어두운 단계를 쓴다. */
+const RIMS = new Map([[PLASTER, 3], [WOOD, 1], [IRON, 1], [STONE, 1], [GOLD, 1], [LEAF, 1], [CLOTH, 1]]);
+export const rimOf = ([ramp]: [ramp: number[], step: number]): [ramp: number[], step: number] => [ramp, RIMS.get(ramp) ?? 0];

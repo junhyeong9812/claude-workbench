@@ -4,12 +4,12 @@ import type { Guest } from "../guests";
 import { toScreen } from "../layout";
 import { FLOOR_Z, slant } from "../paint";
 import type { Batch, Fx } from "../pixelcore/gfx/renderer.js";
-import { drawAdventurer, isBack, type Pose, STRIDE, TALL } from "./adventurer";
+import { drawAdventurer, isBack, type Pose, STRIDE, TALL, WIDE } from "./adventurer";
 import { Dots, type Paint, type Picture } from "./dots";
 
 const shelf = new Map<string, Picture>();
 function pictureOf(g: Guest, pose: Pose): Picture {
-  const key = [g.job, g.cloak, g.hair, g.facing, pose.act, pose.step, pose.mug].join();
+  const key = [g.job, g.cloak, g.hair, g.facing, pose.act, pose.step, pose.mug, pose.armed].join();
   let picture = shelf.get(key);
   if (!picture) {
     picture = drawAdventurer(g, g.facing, pose);
@@ -20,12 +20,15 @@ function pictureOf(g: Guest, pose: Pose): Picture {
 
 /** 걸음은 나아간 거리가, 숨과 잔을 드는 때는 시각이 정한다. 자리마다 어긋나게 해서 다 같이 움직이지 않는다. */
 function poseOf(g: Guest, time: number): Pose {
-  if (g.act === "walk") return { act: "walk", step: g.step % STRIDE };
-  if (g.act === "rise") return { act: "rise", step: 0 };
+  // 의자에 앉고 뛰어내리는 동안은 활과 칼이 옆자리나 테이블에 닿지 않게 내려놓는다
+  const armed = g.act !== "sit" && g.lift === 0;
+  if (g.act === "walk") return { act: "walk", step: g.step % STRIDE, armed };
+  if (g.act === "rise") return { act: "rise", step: 0, armed };
   const own = g.at.a + g.at.b;
   const step = Math.floor(time * 1.1 + own * 0.4) % 2;
-  const sips = g.act === "sit" && !isBack(g.facing) && (time + own * 2.7) % 9 < 1.6;
-  return { act: g.act, step, mug: sips ? 2 : 0 };
+  // 잔을 가슴까지 들었다가 마시고, 다시 가슴을 거쳐 내린다
+  const sip = g.act === "sit" && !isBack(g.facing) ? (time + own * 2.7) % 9 : 9;
+  return { act: g.act, step, armed, mug: sip > 2.4 ? 0 : sip < 0.3 || sip > 2 ? 1 : 2 };
 }
 
 /** 1보다 작게: 밤에도 어두워지는 폭이 가구보다 작아서 사람이 먼저 보인다. */
@@ -87,23 +90,28 @@ export function drawGuest(batch: Batch, fx: Fx, g: Guest, time: number, calm: bo
   if (!sitting) {
     SHADOW.z = slant.floor.z - 1.2 / 255;
     fx.style(SHADOW);
-    fx.ellipse(x + 0.5, y - 0.5, 7, 3.5, 0x000000, 0.42);
+    fx.ellipse(x + 0.5, y - 0.5, 8, 4, 0x000000, 0.42);
   }
   const top = y - g.lift - TALL[g.job];
   // 표시는 가구나 앞사람에 가리지 않는다
   if (g.mark) paste(batch, MARKS[g.mark], x, top - 3 - (g.mark === "!" && !calm ? HOP[Math.floor(time * 10) % HOP.length] : 0), foot + 90);
   const badges = badgesOf(g);
-  badges.forEach((badge, i) => paste(batch, badge, x + 10, top + 8 + i * 10, foot + 90));
+  badges.forEach((badge, i) => paste(batch, badge, x + rightOf(g), top + 8 + i * 10, foot + 90));
 }
 
+/** 그림의 오른쪽 끝 — 배지가 모자와 깃, 뿔, 활을 비켜 가는 자리. 걸음마다 흔들리지 않게 멈춘 모습으로 잰다. */
+function rightOf(g: Guest): number {
+  const sitting = g.act === "sit";
+  return Math.max(...pictureOf(g, { act: sitting ? "sit" : "stand", step: 0, armed: !sitting }).runs.map((r) => r.x + r.w));
+}
 const badgesOf = ({ session }: Guest) => [...(session.status === "shell" ? [SHELL_BADGE] : []), ...(session.remote ? [REMOTE_BADGE] : [])];
 
 export type Box = { x: number; y: number; w: number; h: number };
 /** 그림이 차지하는 자리(장면 px). 이름표가 이 자리를 비켜 간다. */
 export function boxOf(g: Guest): Box {
   const { x, y } = screenOf(g);
-  const tall = TALL[g.job] + (g.mark ? 18 : 0);
-  return { x: x - 9, y: y - g.lift - tall, w: badgesOf(g).length ? 27 : 18, h: tall + 1 };
+  const tall = TALL[g.job] + (g.mark ? 22 : 0);
+  return { x: x - WIDE / 2, y: y - g.lift - tall, w: WIDE / 2 + (badgesOf(g).length ? rightOf(g) + 7 : WIDE / 2), h: tall + 1 };
 }
 
 function paste(batch: Batch, picture: Picture, x: number, y: number, foot: number) {

@@ -29,6 +29,8 @@ export const BOTTLES = [
 
 /** 캐릭터의 살색. */
 export const SKIN = [0xa8603f, 0xe6a273, 0xffd6a8];
+/** 눈빛. */
+export const EYE = 0xfff8ec;
 /** 망토 = 프로젝트. 어두운 쪽부터 넷. 테이블의 깔개도 같은 색이다. */
 export const CLOAKS = {
   blue: [0x1a2a64, 0x2a50b0, 0x4684ec, 0x98c8ff],
@@ -67,4 +69,4 @@ export const outdoorTones = () =>
 export const UNLIT = { unlit: true };
 
 /** 화면에 나오는 모든 색. 배열이 바뀌면 엔진이 색 표를 새로 짓느라 멈칫하므로 하나만 둔다. */
-export const PALETTE = buildPalette({ ramps: [...RAMPS, SKIN, ...Object.values(CLOAKS), ...RUGS, ...warm.values(), ...cool.values(), ...SKIES], colors: FIRE });
+export const PALETTE = buildPalette({ ramps: [...RAMPS, SKIN, ...Object.values(CLOAKS), ...RUGS, ...warm.values(), ...cool.values(), ...SKIES], colors: [...FIRE, EYE] });
