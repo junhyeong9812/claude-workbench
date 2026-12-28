@@ -37,6 +37,7 @@ pub mod scan;
 pub mod scrollback_store;
 pub mod search;
 pub mod session;
+pub mod session_registry;
 pub mod snapshot;
 pub mod ssh;
 pub mod timeline;
