@@ -12,6 +12,7 @@ import { errText } from "../utils/error";
 import { hasNonAscii, needsGtkImeWorkaround, replacementToPty } from "../utils/imeWorkaround";
 import { attachOsc52, attachPaste, writeSystemClipboard } from "../utils/terminalClipboard";
 import { attachMouseSelection } from "../utils/terminalMouseSelection";
+import { handleShiftEnter } from "../utils/terminalShiftEnter";
 import type { TerminalOutputEvent, SnapshotResult } from "../types";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Terminal } from "@xterm/xterm";
@@ -933,7 +934,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
         navPane(e.key === "ArrowRight" ? 1 : -1);
         return false;
       }
-      return true;
+      return !handleShiftEnter(term, e);
     });
 
     // Korean/CJK IME fix (attempt 2): in WebKitGTK, xterm's `onData` fires for
