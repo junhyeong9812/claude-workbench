@@ -15,6 +15,9 @@ pub struct RegisteredSession {
     /// The CLI's `status`, verbatim (`idle`·`busy`·`waiting`·`shell` seen so far).
     /// `None` right after start, before the CLI has written one.
     pub status: Option<String>,
+    /// What the user last typed into it (the transcript's last `lastPrompt`) — the
+    /// one-line summary of the work. `None` when there is none.
+    pub last_prompt: Option<String>,
     /// The directory the session was started in.
     pub cwd: String,
     /// The main working tree of the repository the session last edited a file in —
@@ -24,10 +27,17 @@ pub struct RegisteredSession {
     pub remote: bool,
 }
 
+/// Is `pid` still the process that started at `proc_start` (the session file's
+/// `procStart`, UTC)? A pid is reused after its process ends, so a running pid
+/// alone does not mean the session is. Reads the process table; sends no signal.
+pub fn is_session_process(_pid: u32, _proc_start: Option<&str>) -> bool {
+    todo!("session process check")
+}
+
 /// The sessions in `sessions_dir` whose process is still running.
 ///
-/// `is_alive` gets the file's `pid` and `procStart`; it is a parameter so tests
-/// need no real process.
+/// `is_alive` gets the file's `pid` and `procStart` — [`is_session_process`] in
+/// production; it is a parameter so tests need no real process.
 pub fn list_sessions(
     _sessions_dir: &Path,
     _projects_root: &Path,
@@ -95,6 +105,52 @@ mod tests {
             ] },
         });
         std::fs::write(dir.join(format!("{id}.jsonl")), format!("{rec}\n")).unwrap();
+    }
+
+    /// A transcript at `path` that edited each file at 09:`minute` UTC, in order.
+    /// Its mtime is the last edit's time, so record timestamps and file times agree.
+    fn edits(path: &Path, id: &str, agent: Option<&str>, files: &[(u64, &Path)]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut body = String::new();
+        for (minute, file) in files {
+            let mut rec = serde_json::json!({
+                "type": "assistant",
+                "sessionId": id,
+                "isSidechain": agent.is_some(),
+                "timestamp": format!("2026-12-28T09:{minute:02}:00.000Z"),
+                "message": { "role": "assistant", "content": [
+                    { "type": "tool_use", "id": format!("t{minute}"), "name": "Edit",
+                      "input": { "file_path": file } }
+                ] },
+            });
+            if let Some(a) = agent {
+                rec["agentId"] = a.into();
+            }
+            body.push_str(&format!("{rec}\n"));
+        }
+        std::fs::write(path, body).unwrap();
+        let nine = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_798_448_400);
+        let last = std::time::Duration::from_secs(60 * files.last().unwrap().0);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(nine + last).unwrap();
+    }
+
+    /// A subagent of session `id` that edited `file` at 09:`minute` UTC.
+    fn subagent(base: &Path, id: &str, agent: &str, minute: u64, file: &Path) {
+        let stem = base.join(format!("projects/-started-here/{id}/subagents/agent-{agent}"));
+        edits(&stem.with_extension("jsonl"), id, Some(agent), &[(minute, file)]);
+        let meta = serde_json::json!({
+            "agentType": "general-purpose", "description": "some work",
+            "toolUseId": "toolu_1", "spawnDepth": 1, "finished": true,
+        });
+        std::fs::write(stem.with_extension("meta.json"), meta.to_string()).unwrap();
+    }
+
+    fn set_proc_start(base: &Path, pid: u32, start: &str) {
+        let path = base.join("sessions").join(format!("{pid}.json"));
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["procStart"] = start.into();
+        std::fs::write(path, v.to_string()).unwrap();
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -191,6 +247,69 @@ mod tests {
 
         let l = list(&base, |_, _| true);
         assert_eq!(l.iter().map(|s| (s.pid, s.remote)).collect::<Vec<_>>(), [(101, false), (102, true)]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 여러 저장소를 고친 세션은 마지막으로 고친 저장소의 테이블에 앉는다
+    #[test]
+    fn a_session_that_edited_several_repositories_sits_at_the_last_one() {
+        let base = temp("several");
+        let (first, last) = (base.join("first"), base.join("last"));
+        repo(&first);
+        repo(&last);
+        session_file(&base, 101, A, None);
+        let main = base.join(format!("projects/-started-here/{A}.jsonl"));
+        edits(&main, A, None, &[(10, &first.join("a.rs")), (20, &last.join("a.rs"))]);
+
+        let l = list(&base, |_, _| true);
+        assert_eq!(pids(&l), [101]);
+        assert_eq!(l[0].repo, last.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 서브에이전트가 더 나중에 고쳤으면 그 저장소의 테이블에 앉는다
+    #[test]
+    fn a_session_whose_subagent_edited_later_sits_at_the_subagents_repository() {
+        let base = temp("subagent");
+        let (own, delegated) = (base.join("own"), base.join("delegated"));
+        repo(&own);
+        repo(&delegated);
+        // A: the subagent edited last. B: the session itself did.
+        for (pid, id, own_at, sub_at) in [(101, A, 10, 20), (102, B, 20, 10)] {
+            session_file(&base, pid, id, None);
+            let main = base.join(format!("projects/-started-here/{id}.jsonl"));
+            edits(&main, id, None, &[(own_at, &own.join("a.rs"))]);
+            subagent(&base, id, &format!("a{pid}"), sub_at, &delegated.join("a.rs"));
+        }
+
+        let l = list(&base, |_, _| true);
+        assert_eq!(
+            l.iter().map(|s| (s.pid, Path::new(&s.repo))).collect::<Vec<_>>(),
+            [(101, delegated.as_path()), (102, own.as_path())]
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 프로세스 번호를 다른 프로그램이 이어받은 세션은 목록에 나오지 않는다
+    #[test]
+    fn a_session_whose_pid_was_taken_over_by_another_program_is_not_listed() {
+        let base = temp("reused");
+        let me = std::process::id();
+        session_file(&base, me, A, None);
+
+        // This very process, with its real start time: still the session's.
+        let out = Command::new("ps")
+            .args(["-o", "lstart=", "-p", &me.to_string()])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .output()
+            .unwrap();
+        set_proc_start(&base, me, String::from_utf8(out.stdout).unwrap().trim());
+        assert_eq!(pids(&list(&base, is_session_process)), [me]);
+
+        // The pid is running, but the session's process started at another time.
+        set_proc_start(&base, me, "Thu Dec 24 06:26:39 2020");
+        assert_eq!(pids(&list(&base, is_session_process)), [] as [u32; 0]);
         let _ = std::fs::remove_dir_all(&base);
     }
 }
