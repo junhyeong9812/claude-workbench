@@ -185,6 +185,25 @@ pub async fn claude_external_sessions(
     })
 }
 
+/// Every Claude session running on this machine, wherever it was opened
+/// (`core::session_registry`). Runs off the UI thread — it reads transcripts from
+/// the end and starts `ps` and `git` (~0.1 s for three sessions).
+#[tauri::command]
+pub async fn claude_running_sessions(
+) -> Result<Vec<core_lib::session_registry::RegisteredSession>, AppError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let projects_root = core_lib::jsonl::claude_projects_root()
+            .ok_or_else(|| AppError::new("Claude home not found"))?;
+        Ok(core_lib::session_registry::list_sessions(
+            &projects_root.with_file_name("sessions"),
+            &projects_root,
+            core_lib::session_registry::is_session_process,
+        ))
+    })
+    .await
+    .map_err(|_| AppError::new("Running session lookup task failed"))?
+}
+
 /// Load a saved session's full timeline snapshot, to seed the panel on reopen.
 #[tauri::command]
 pub fn claude_session_snapshot(

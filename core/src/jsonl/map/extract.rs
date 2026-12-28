@@ -12,7 +12,7 @@ use crate::timeline::{FileDiff, ItemKind, TokenUsage};
 /// tools (MCP tools, `Task`, `TodoWrite`, `AskUserQuestion`, …) collapse to
 /// `Other`; subagent (`Task`) and question (`AskUserQuestion`) handling is a
 /// later phase (B1/B2).
-pub(super) fn map_tool_kind(name: &str) -> ItemKind {
+pub(crate) fn map_tool_kind(name: &str) -> ItemKind {
     match name {
         "Read" | "NotebookRead" => ItemKind::Read,
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ItemKind::Edit,
@@ -35,7 +35,7 @@ pub(super) fn is_interrupt_text(s: &str) -> bool {
 }
 
 /// The file path(s) a tool touches, for labelling and the detail view.
-pub(super) fn locations_from_input(input: &Value) -> Vec<PathBuf> {
+pub(crate) fn locations_from_input(input: &Value) -> Vec<PathBuf> {
     for key in ["file_path", "notebook_path", "path"] {
         if let Some(s) = input.get(key).and_then(Value::as_str) {
             return vec![PathBuf::from(s)];

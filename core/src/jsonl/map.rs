@@ -24,6 +24,7 @@ mod extract;
 
 use blocks::apply_blocks;
 use extract::{concat_text_blocks, is_interrupt_text, parse_usage};
+pub(crate) use extract::{locations_from_input, map_tool_kind};
 
 /// A [`Timeline`] fed line-by-line from one session's JSONL file. One file is
 /// one session; `session_id` is the file's UUID, used as a fallback when a

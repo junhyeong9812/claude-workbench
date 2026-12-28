@@ -24,5 +24,6 @@ mod tail;
 
 pub use locate::{claude_projects_root, find_session_jsonl};
 pub use map::JsonlMapper;
+pub(crate) use map::{locations_from_input, map_tool_kind};
 pub use record::{Content, ContentBlock, Message, RawRecord};
 pub use tail::{JsonlTail, SessionTail};
