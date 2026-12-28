@@ -253,4 +253,86 @@ describe("주점의 모험가", () => {
       expect({ walked, act, inView: x >= 0 && x <= VIEW.w && y >= 0 && y <= VIEW.h }).toEqual({ walked, act: "stand", inView: true });
     }
   });
+
+  it("다시 열면 두 번 읽어 모두 없는 세션만 떠나고 새 프로젝트가 그 테이블에 앉는다", () => {
+    const guests = createGuests();
+    const [gone, blinked, late, still, fresh] = ["gone", "blinked", "late", "still", "fresh"].map((id) => session(id, "idle", `/work/${id}`));
+    expect(guests.catchUp([gone, blinked, late, still])).toBe(true);
+    const freed = chairOf(guest(guests, "gone"))?.table;
+    const stayed = ["blinked", "late", "still"];
+    const before = chairsOf(guests, stayed);
+    expect([freed, ...before]).not.toContain(null);
+
+    // 첫 목록에서 빠진 이가 있으면 다시 읽을 때까지 그대로다
+    expect(guests.catchUp([late, still, fresh])).toBe(false);
+    expect(guests.list().map((g) => g.id)).toEqual(["gone", ...stayed]);
+    expect(guests.catchUp([blinked, still, fresh])).toBe(true);
+
+    expect(guests.list().map((g) => g.id)).toEqual([...stayed, "fresh"]);
+    expect(chairOf(guest(guests, "fresh"))?.table).toBe(freed);
+    expect(chairsOf(guests, stayed)).toEqual(before);
+  });
+
+  it("다른 저장소를 고치기 시작한 세션은 그 프로젝트의 자리로 옮겨 앉는다", () => {
+    const guests = createGuests();
+    const others = [session("shop", "idle"), session("diary", "idle", "/work/diary")];
+    guests.follow([...others, session("s", "idle")]);
+    pass(guests, TRIP);
+    const [shop, diary, before] = chairsOf(guests, ["shop", "diary", "s"]);
+    expect(before?.table).toBe(shop?.table);
+
+    guests.follow([...others, session("s", "idle", "/work/diary")]);
+    pass(guests, TRIP);
+    const [after] = chairsOf(guests, ["s"]);
+    expect(after?.table).toBe(diary?.table);
+    expect(after?.chair).not.toBe(diary?.chair);
+    expect(guest(guests, "s").cloak).toBe(guest(guests, "diary").cloak);
+  });
+
+  it("카운터 의자 수를 넘은 세션은 카운터의 수로 알린다", () => {
+    const guests = createGuests();
+    const early = ["p1", "p2", "p3", "p4"].map((id) => session(id, "idle", `/work/${id}`));
+    const late = Array.from({ length: STOOLS.length + 2 }, (_, i) => session(`late-${i}`, "idle", `/work/${i % 2 ? "p5" : "p6"}`));
+    guests.follow([...early, ...late.slice(0, STOOLS.length)]);
+    expect(guests.counter().extra).toBe(0);
+    guests.follow([...early, ...late]);
+    expect(guests.counter().extra).toBe(2);
+    expect([...guests.counter().repos].sort()).toEqual(["/work/p5", "/work/p6"]);
+  });
+
+  it("떠나는 세션에는 머리 위 표시가 없다", () => {
+    const guests = createGuests();
+    const leavers = [session("asks", "waiting"), session("odd", "compacting"), { ...session("shell", "shell"), remote: true }];
+    guests.follow(leavers);
+    pass(guests, TRIP);
+    expect(leavers.map((s) => guest(guests, s.session_id).mark)).toEqual(["!", "?", undefined]);
+
+    guests.follow([]);
+    guests.follow([]);
+    for (const { session_id } of leavers) {
+      const { mark, session: shown } = guest(guests, session_id);
+      // 명령 창과 안테나는 세션의 상태와 원격 연결을 보고 붙는다
+      expect({ mark, status: shown.status, remote: shown.remote }).toEqual({ mark: undefined, status: null, remote: false });
+    }
+  });
+
+  it("앉는 도중에 일을 받으면 의자에서 내려온 뒤 걷는다", () => {
+    const chair = (g: Guest) => tableSet(TABLES[0], 4).seats.some((seat) => distance(seat, g.at) < 0.5);
+    /** 앉기 시작한 뒤 frames번째 프레임에 일을 받은 이가 처음 걷는 때의 모습. */
+    const walkAfter = (frames: number) => {
+      const guests = createGuests();
+      guests.follow([session("s", "idle")]);
+      while (guest(guests, "s").act !== "rise") guests.update(1 / 60);
+      for (let i = 0; i < frames; i += 1) guests.update(1 / 60);
+      const { act } = guest(guests, "s");
+      guests.follow([session("s", "busy")]);
+      do guests.update(1 / 60);
+      while (guest(guests, "s").act !== "walk");
+      return { act, onChair: chair(guest(guests, "s")) };
+    };
+    const seen = Array.from({ length: 50 }, (_, i) => walkAfter(i));
+    // 구부리고, 뛰어오르고, 다시 구부리고, 앉은 때를 모두 본다
+    expect(new Set(seen.map((s) => s.act))).toEqual(new Set(["rise", "stand", "sit"]));
+    expect(seen.filter((s) => s.onChair)).toEqual([]);
+  });
 });

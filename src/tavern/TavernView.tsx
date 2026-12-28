@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { watchRunningSessions } from "../state/runningSessions";
+import { type RunningSession, watchRunningSessions } from "../state/runningSessions";
 import { errText } from "../utils/error";
 import { drawGuest } from "./cast/stage";
 import { createGuests } from "./guests";
 import type { SeatCount } from "./layout";
-import { createTags } from "./tags";
+import { createTags, linesOf } from "./tags";
 import { startTavern, type Tavern } from "./tavern";
 
 /** 화면을 떠났다 돌아와도 프로젝트의 테이블과 색이 그대로이도록 앱이 켜져 있는 동안 기억한다. */
@@ -20,6 +20,7 @@ export function TavernView() {
   const hostRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [reading, setReading] = useState<Reading>({ state: "first" });
+  const [sessions, setSessions] = useState<RunningSession[]>([]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -47,6 +48,7 @@ export function TavernView() {
     let behind = true;
     let lastFrame = 0;
     let seats = "";
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     let tavern: Tavern;
     try {
@@ -62,7 +64,7 @@ export function TavernView() {
           }
           lastFrame = now;
           if (!seen) return;
-          for (const g of guests.list()) drawGuest(batch, fx, g, time);
+          for (const g of guests.list()) drawGuest(batch, fx, g, time, calm.matches);
           tags.follow(guests, frame, mouse);
         },
       });
@@ -74,13 +76,14 @@ export function TavernView() {
     lastFrame = performance.now(); // 장면을 짓느라 걸린 시간은 끊긴 것이 아니다
     const watch = watchRunningSessions({
       read(sessions) {
-        guests.follow(sessions);
-        if (behind) guests.settle();
+        if (!behind) guests.follow(sessions);
+        else if (!guests.catchUp(sessions)) return watch.refresh();
         behind = false;
         seen = true;
         const now: SeatCount[] = guests.tables().map((t) => t?.seats ?? 4);
         if (now.join() !== seats) tavern.setSeats(now);
         seats = now.join();
+        setSessions(sessions);
         setReading({ state: sessions.length || guests.list().length ? "some" : "none" });
       },
       fail(e) {
@@ -104,7 +107,15 @@ export function TavernView() {
   const note = noteOf(reading);
   return (
     <div className="tavern-view">
-      <div className="tavern-stage" ref={hostRef} />
+      {/* 그림과 이름표는 아래 목록과 같은 내용이라 낭독기에는 목록만 읽힌다 */}
+      <div className="tavern-stage" ref={hostRef} aria-hidden="true" />
+      {sessions.length > 0 && (
+        <ul className="tavern-list" aria-label="지금 도는 Claude 세션">
+          {linesOf(sessions).map((line, i) => (
+            <li key={sessions[i].pid}>{line}</li>
+          ))}
+        </ul>
+      )}
       {note && (
         <div className={`tavern-status${reading.state === "failed" ? " tavern-status-failed" : ""}`} role="status">
           {note}

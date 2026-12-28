@@ -9,7 +9,7 @@ import { CELL, DOOR, LANES, ROAD_END, ROAD_TURN, ROOM, type Seat, type SeatCount
 export interface Guest {
   /** 세션의 `session_id`. */
   id: string;
-  /** 마지막으로 읽은 세션. */
+  /** 마지막으로 읽은 세션. 떠나는 이에게는 상태와 원격 연결이 없다. */
   session: RunningSession;
   /** 서 있거나 앉은 바닥 칸. */
   at: Spot;
@@ -41,8 +41,11 @@ export interface Table {
 export interface Guests {
   /** 새로 읽은 세션 목록을 따른다. */
   follow(sessions: RunningSession[]): void;
-  /** 걷는 중인 이까지 모두 지금 상태의 자리로 바로 옮긴다. 화면을 열었을 때와 가려졌다 돌아왔을 때 쓴다. */
-  settle(): void;
+  /**
+   * 화면을 열었을 때와 가려졌다 돌아왔을 때 `follow` 대신 쓴다. 걷는 모습 없이 모두 지금 상태의 자리로 옮긴다.
+   * 알던 세션이 목록에 없으면 아무것도 바꾸지 않고 false를 돌려준다. 바로 다시 읽어서 또 부르면, 두 번 다 없는 이만 떠난다.
+   */
+  catchUp(sessions: RunningSession[]): boolean;
   /** 시간을 dt초 보낸다. */
   update(dt: number): void;
   /** 지금의 모험가 전부. 화면 밖을 걷는 이도 들어 있다. 의자가 없어 앉지 못한 이는 없다. */
@@ -125,7 +128,7 @@ function goalOf(w: Walker): Goal {
   if (w.session.status === "waiting") return "wait";
   return w.chair === null ? "gone" : "seat";
 }
-function markOf(status: string | null): Guest["mark"] {
+export function markOf(status: string | null): Guest["mark"] {
   if (status === "waiting") return "!";
   return status === "busy" || status === "idle" || status === "shell" ? undefined : "?";
 }
@@ -135,6 +138,8 @@ export function createGuests(): Guests {
   const walkers = new Map<string, Walker>();
   const tables: ({ repo: string; seats: SeatCount } | null)[] = TABLES.map(() => null);
   let floor: Floor = floorWith(TABLES.map(() => 4));
+  /** 다시 읽기를 기다리는 동안, 앞의 목록에 없던 세션들. */
+  let doubted: Set<string> | null = null;
 
   const present = () => [...walkers.values()].filter((w) => w.missed < MISSES);
   const seatsAt = (place: number) => (place === COUNTER ? STOOLS : tableSet(TABLES[place], tables[place]?.seats ?? 4).seats);
@@ -172,7 +177,6 @@ export function createGuests(): Guests {
 
   function giveChairs(place: number) {
     const group = present().filter((w) => w.place === place);
-    if (!group.length && place !== COUNTER) tables[place] = null;
     grow(place, group);
     const seats = seatsAt(place);
     const taken = new Set(group.map((w) => w.chair));
@@ -278,7 +282,11 @@ export function createGuests(): Guests {
       const done = w.moves.shift()!;
       Object.assign(w, done.pose(done.seconds));
       w.t -= done.seconds;
-      if (w.stale && w.moves[0].free) start(w, plan(w));
+      if (w.stale && w.moves[0].free) {
+        // 방금 앉았으면 앉은 데서, 내려섰으면 선 데서 이어 간다
+        Object.assign(w, w.moves[0].pose(0));
+        start(w, plan(w));
+      }
     }
     Object.assign(w, w.moves[0].pose(w.t));
     if (w.goal === "gone" && !w.stale && w.moves.length === 1) leave(w);
@@ -288,60 +296,89 @@ export function createGuests(): Guests {
     if (w.missed >= MISSES) walkers.delete(w.id);
   }
 
+  function follow(sessions: RunningSession[]) {
+    const rows = new Map(sessions.map((s) => [s.session_id, s]));
+    for (const w of walkers.values()) {
+      if (rows.has(w.id) || w.missed >= MISSES || ++w.missed < MISSES) continue;
+      w.chair = null;
+      w.mark = undefined;
+      w.session = { ...w.session, status: null, remote: false };
+      if (w.out) walkers.delete(w.id);
+    }
+    // 떠난 이의 테이블을 먼저 비우고 새로 온 이를 앉힌다
+    for (let place = 0; place < COUNTER; place++) if (!present().some((w) => w.place === place)) tables[place] = null;
+    for (const [id, session] of rows) {
+      const seed = numberOf(id);
+      const known = walkers.get(id);
+      const w: Walker = known ?? {
+        id, session, at: ENTRY, lift: 0, facing: "b+", act: "stand", step: 0,
+        job: JOBS[seed % JOBS.length], hair: (seed >>> 8) % HAIRS.length, cloak: "red",
+        missed: MISSES, place: COUNTER, chair: null, wait: null, goal: "gone", aim: "", stale: true, out: true, moves: [], t: 0,
+      };
+      // 처음 왔거나, 떠나는 길에 다시 왔거나, 다른 저장소의 일을 시작했다
+      if (w.missed >= MISSES || w.session.repo !== session.repo) {
+        const old = w.place;
+        w.missed = MISSES;
+        if (known && !present().some((o) => o.place === old) && old !== COUNTER) tables[old] = null;
+        w.place = placeFor(session.repo);
+        w.chair = null;
+      }
+      w.missed = 0;
+      w.session = session;
+      w.cloak = TABLE_CLOAKS[w.place] ?? "red";
+      w.mark = markOf(session.status);
+      walkers.set(id, w);
+    }
+    for (let place = 0; place <= COUNTER; place++) giveChairs(place);
+    const laid = floorWith(tables.map((t) => t?.seats ?? 4));
+    const moved = laid.some((free, i) => free !== floor[i]);
+    floor = laid;
+    for (const w of walkers.values()) {
+      aimAt(w);
+      // 테이블이 커지거나 줄면 가던 길을 다시 정한다. 앉아 있거나 길을 도는 이는 남은 동작이 하나다
+      if (moved && w.moves.length > 1) w.stale = true;
+      if (w.goal !== "gone" && w.out) {
+        w.out = false;
+        Object.assign(w, { at: ENTRY, lift: 0, facing: "b+", act: "stand", step: 0 });
+      }
+      if (!w.moves.length) w.moves = [resting(w)];
+    }
+  }
+  /** 걷는 중인 이까지 모두 지금 상태의 자리로 바로 옮긴다. */
+  function settle() {
+    const all = [...walkers.values()];
+    // 아직 걸어오던 이는 문 가까이의 빈 곳에 선다
+    const coming = all.filter((w) => w.wait && steps(w.at, w.wait) > 0);
+    for (const w of coming) w.wait = null;
+    for (const w of coming) {
+      w.wait = waitNear(DOORSTEP);
+      aimAt(w);
+    }
+    const busy = all.filter((w) => w.goal === "road");
+    for (const w of all) {
+      if (w.goal === "gone") leave(w);
+      else start(w, [w.goal === "road" ? looping((LOOP_START + (busy.indexOf(w) * LOOP.length) / busy.length) % LOOP.length) : resting(w)]);
+    }
+  }
+
   return {
-    follow(sessions) {
-      const rows = new Map(sessions.map((s) => [s.session_id, s]));
-      for (const w of walkers.values())
-        if (!rows.has(w.id) && w.missed < MISSES && ++w.missed === MISSES) w.chair = null;
-      // 떠난 이의 테이블을 먼저 비우고 새로 온 이를 앉힌다
-      for (let place = 0; place < COUNTER; place++) if (!present().some((w) => w.place === place)) tables[place] = null;
-      for (const [id, session] of rows) {
-        const seed = numberOf(id);
-        const known = walkers.get(id);
-        const w: Walker = known ?? {
-          id, session, at: ENTRY, lift: 0, facing: "b+", act: "stand", step: 0,
-          job: JOBS[seed % JOBS.length], hair: (seed >>> 8) % HAIRS.length, cloak: "red",
-          missed: MISSES, place: COUNTER, chair: null, wait: null, goal: "gone", aim: "", stale: true, out: true, moves: [], t: 0,
-        };
-        // 처음 왔거나, 떠나는 길에 다시 왔거나, 다른 저장소의 일을 시작했다
-        if (w.missed >= MISSES || w.session.repo !== session.repo) {
-          const old = w.place;
-          w.missed = MISSES;
-          if (known && !present().some((o) => o.place === old) && old !== COUNTER) tables[old] = null;
-          w.place = placeFor(session.repo);
-          w.chair = null;
-        }
-        w.missed = 0;
-        w.session = session;
-        w.cloak = TABLE_CLOAKS[w.place] ?? "red";
-        w.mark = markOf(session.status);
-        walkers.set(id, w);
+    follow,
+    catchUp(sessions) {
+      const here = new Set(sessions.map((s) => s.session_id));
+      const missing = present().filter((w) => !here.has(w.id));
+      if (missing.length && !doubted) {
+        doubted = new Set(missing.map((w) => w.id));
+        return false;
       }
-      for (let place = 0; place <= COUNTER; place++) giveChairs(place);
-      floor = floorWith(tables.map((t) => t?.seats ?? 4));
-      for (const w of walkers.values()) {
-        aimAt(w);
-        if (w.goal !== "gone" && w.out) {
-          w.out = false;
-          Object.assign(w, { at: ENTRY, lift: 0, facing: "b+", act: "stand", step: 0 });
-        }
-        if (!w.moves.length) w.moves = [resting(w)];
+      // 새로 온 이를 앉히기 전에 지워야 그 자리에 앉을 수 있다
+      for (const w of missing) {
+        if (doubted?.has(w.id)) walkers.delete(w.id);
+        else w.missed = 0; // 앞의 목록에는 있었으니 이번이 처음 빠진 것이다
       }
-    },
-    settle() {
-      const all = [...walkers.values()];
-      // 아직 걸어오던 이는 문 가까이의 빈 곳에 선다
-      const coming = all.filter((w) => w.wait && steps(w.at, w.wait) > 0);
-      for (const w of coming) w.wait = null;
-      for (const w of coming) {
-        w.wait = waitNear(DOORSTEP);
-        aimAt(w);
-      }
-      const busy = all.filter((w) => w.goal === "road");
-      for (const w of all) {
-        if (w.goal === "gone") leave(w);
-        else start(w, [w.goal === "road" ? looping((LOOP_START + (busy.indexOf(w) * LOOP.length) / busy.length) % LOOP.length) : resting(w)]);
-      }
+      doubted = null;
+      follow(sessions);
+      settle();
+      return true;
     },
     update(dt) {
       const spots = [...walkers.values()].filter((w) => !w.stale && w.moves[0].loop).map((w) => ({ w, px: onLoop(w.at) }));

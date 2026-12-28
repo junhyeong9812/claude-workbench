@@ -77,7 +77,8 @@ function screenOf({ at }: Guest): { x: number; y: number } {
   return { x: Math.round(x), y: Math.floor(y) };
 }
 
-export function drawGuest(batch: Batch, fx: Fx, g: Guest, time: number) {
+/** `calm`이면(시스템의 "동작 줄이기") 머리 위 표시가 튀지 않는다. */
+export function drawGuest(batch: Batch, fx: Fx, g: Guest, time: number, calm: boolean) {
   const { x, y } = screenOf(g);
   const sitting = g.act === "sit";
   // 앉은 이는 의자 앞면보다 앞, 등을 보이면 등받이보다 뒤
@@ -90,7 +91,7 @@ export function drawGuest(batch: Batch, fx: Fx, g: Guest, time: number) {
   }
   const top = y - g.lift - TALL[g.job];
   // 표시는 가구나 앞사람에 가리지 않는다
-  if (g.mark) paste(batch, MARKS[g.mark], x, top - 3 - (g.mark === "!" ? HOP[Math.floor(time * 10) % HOP.length] : 0), foot + 90);
+  if (g.mark) paste(batch, MARKS[g.mark], x, top - 3 - (g.mark === "!" && !calm ? HOP[Math.floor(time * 10) % HOP.length] : 0), foot + 90);
   const badges = badgesOf(g);
   badges.forEach((badge, i) => paste(batch, badge, x + 10, top + 8 + i * 10, foot + 90));
 }

@@ -6241,6 +6241,17 @@ body {
   height: 100%;
   image-rendering: pixelated;
 }
+/* 그림 대신 읽히는 세션 목록 — 낭독기에만 있고 화면에는 보이지 않는다 */
+.tavern-list {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 /* 이름표의 바탕은 앱의 테마를 따르지 않는다 — 언제나 그림 위에 놓인다 */
 .tavern-tags {
   position: absolute;
@@ -6279,7 +6290,7 @@ body {
   font-weight: 600;
   line-height: 17px;
 }
-/* 카운터는 여러 프로젝트가 함께 써서 이름이 길어진다 — 줄이지 않고 줄을 바꾼다 */
+/* 카운터는 여러 프로젝트가 함께 써서 길어진다 — 이름 하나하나는 줄이지 않고 줄을 바꾼다 */
 .tavern-plate > div {
   overflow-wrap: anywhere;
   white-space: normal;
