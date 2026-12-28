@@ -21,8 +21,9 @@ export function attachPaste(
     e.stopImmediatePropagation();
     if (!e.clipboardData || !canWrite()) return;
     send(bracketedPaste(e.clipboardData.getData("text/plain")));
-    // xterm의 붙여넣기가 하던 일 — 우클릭이 넣어 둔 선택 글이 남지 않게 비운다.
-    textarea.value = "";
+    // 우클릭은 선택한 글을 textarea에 넣고 모두 선택해 둔다 — 그대로 두면 다음 글자가 그것을
+    // 덮는다. 값을 비우거나 줄이면 xterm이 지우기로 보고 DEL을 보내므로 선택만 푼다.
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
   };
   // capture — xterm의 리스너(같은 textarea, bubble)보다 먼저 돈다.
   textarea.addEventListener("paste", onPaste, true);

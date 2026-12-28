@@ -84,6 +84,30 @@ describe("붙여넣기", () => {
 
     expect(delivered).toEqual([]);
   });
+
+  it("입력 중이던 글이 남아 있어도 붙여넣기는 지우기(DEL)를 보내지 않는다", async () => {
+    attachPaste(term.textarea!, { canWrite: () => true, send });
+    term.textarea!.value = "abc";
+
+    // 한글 입력기의 키(229) — xterm은 이 턴이 끝난 뒤 textarea가 줄었으면 DEL을 보낸다.
+    term.textarea!.dispatchEvent(new KeyboardEvent("keydown", { keyCode: 229, bubbles: true }));
+    paste("hello");
+    await new Promise((done) => setTimeout(done, 0));
+
+    expect(delivered).toEqual(["\x1b[200~hello\x1b[201~"]);
+  });
+
+  it("우클릭이 textarea에 넣어 둔 글은 붙여넣은 뒤의 글자로 덮이지 않는다", () => {
+    attachPaste(term.textarea!, { canWrite: () => true, send });
+    term.textarea!.value = "선택한 글";
+    term.textarea!.select();
+
+    paste("hello");
+
+    // 덮이면 textarea가 줄어 xterm이 DEL을 보낸다. 고른 범위가 없으면 뒤에 붙는다.
+    const { selectionStart, selectionEnd, value } = term.textarea!;
+    expect([selectionStart, selectionEnd]).toEqual([value.length, value.length]);
+  });
 });
 
 describe("OSC 52", () => {

@@ -89,6 +89,7 @@ import {
 } from "../state/remoteHostData";
 import { decodePtyData, ptyEventName, pushPendingCapped } from "./pty";
 import { errText } from "../utils/error";
+import { attachMouseSelection } from "../utils/terminalMouseSelection";
 import { xtermTheme } from "./xtermTheme";
 import type { SnapshotResult, TerminalOutputEvent, TimelineItem } from "../types";
 import { AGENT_BADGE, KIND_LABEL } from "./TimelineView";
@@ -1493,13 +1494,12 @@ function RemoteTerminalView({
       fontFamily: "monospace",
       fontSize: st.fontSize,
       theme: xtermTheme(st.theme, st.termColors),
-      // Mac: 마우스를 쓰는 프로그램 위에서도 Option+드래그로 글자를 선택한다.
-      macOptionClickForcesSelection: true,
     });
     termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
+    const detachMouseSelection = attachMouseSelection(el, term);
     try {
       fit.fit();
     } catch {
@@ -1642,6 +1642,7 @@ function RemoteTerminalView({
       window.clearTimeout(settle);
       ro.disconnect();
       onData.dispose();
+      detachMouseSelection();
       onResize.dispose();
       unOutput?.();
       term.dispose();

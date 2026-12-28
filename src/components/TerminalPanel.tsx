@@ -12,6 +12,7 @@ import type { TerminalOutputEvent, SnapshotResult } from "../types";
 import { decodePtyData, ptyEventName, pushPendingCapped } from "./pty";
 import { errText } from "../utils/error";
 import { attachOsc52, writeSystemClipboard } from "../utils/terminalClipboard";
+import { attachMouseSelection } from "../utils/terminalMouseSelection";
 
 /** Params attached to a terminal panel. `sessionId` is persisted into the
  * dockview layout so a remount (tab/project switch) re-attaches the same PTY.
@@ -107,14 +108,13 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalParams>) {
       fontFamily: "monospace",
       fontSize: useAppStore.getState().fontSize,
       theme: xtermTheme(useAppStore.getState().theme, useAppStore.getState().termColors),
-      // Mac: 마우스를 쓰는 프로그램 위에서도 Option+드래그로 글자를 선택한다.
-      macOptionClickForcesSelection: true,
     });
     termRef.current = term;
     const fit = new FitAddon();
     fitRef.current = fit;
     term.loadAddon(fit);
     term.open(host);
+    const detachMouseSelection = attachMouseSelection(host, term);
     try {
       fit.fit();
     } catch {
@@ -397,6 +397,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalParams>) {
       ro.disconnect();
       onData.dispose();
       detachOsc52?.();
+      detachMouseSelection();
       onResize.dispose();
       if (unlisten) unlisten();
       if (unlistenSsh) unlistenSsh();

@@ -11,6 +11,7 @@ import { ViewModeToggle } from "./ViewModeToggle";
 import { errText } from "../utils/error";
 import { hasNonAscii, needsGtkImeWorkaround, replacementToPty } from "../utils/imeWorkaround";
 import { attachOsc52, attachPaste, writeSystemClipboard } from "../utils/terminalClipboard";
+import { attachMouseSelection } from "../utils/terminalMouseSelection";
 import type { TerminalOutputEvent, SnapshotResult } from "../types";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Terminal } from "@xterm/xterm";
@@ -903,8 +904,6 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       lineHeight: 1.15,
       cursorBlink: true,
       cursorStyle: "block",
-      // Mac: 마우스를 쓰는 프로그램 위에서도 Option+드래그로 글자를 선택한다.
-      macOptionClickForcesSelection: true,
       // P3: 10000행(≈19MB/패널 × 동시 마운트 3 = 창당 ~60MB) → 3000행 상한.
       scrollback: 3000,
       // Follows the app theme (Catppuccin Mocha/Latte); updated live below.
@@ -914,6 +913,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
     fitRef.current = fit;
     term.loadAddon(fit);
     term.open(host);
+    const detachMouseSelection = attachMouseSelection(host, term);
     termRef.current = term;
     try {
       fit.fit();
@@ -1525,6 +1525,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
       onData.dispose();
       detachPaste?.();
       detachOsc52?.();
+      detachMouseSelection();
       onResize.dispose();
       if (unlistenTerm) unlistenTerm();
       if (unlistenTl) unlistenTl();
