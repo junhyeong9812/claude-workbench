@@ -21,6 +21,8 @@ export interface RunningSession {
   remote: boolean;
   /** 이 세션이 부른 서브에이전트. 서브에이전트가 부른 것과 이미 끝난 것까지 모두 있다. */
   subagents: Subagent[];
+  /** 서브에이전트의 기록을 읽지 못한 까닭. 읽었으면 없다 — 없으면 빈 `subagents`는 맡긴 일이 없다는 뜻이다. */
+  subagents_error?: string;
 }
 
 /** 세션이 부른 서브에이전트 하나. 같은 `agent_id`가 끝난 뒤에 다시 불려 `running`으로 돌아올 수 있다. */
@@ -32,6 +34,8 @@ export interface Subagent {
   description: string;
   /** `finished`만 일을 마친 것이다. `stopped`는 마치지 못하고 멈춘 것(중단·실패·끊긴 세션)이다. */
   state: "running" | "finished" | "stopped";
+  /** 마지막으로 움직인 시각(epoch ms). */
+  active_at?: number;
 }
 
 /** 이 PC에서 도는 Claude 세션 전부. 조회에 실패하면 reject한다 — 빈 목록은
