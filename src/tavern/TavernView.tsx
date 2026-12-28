@@ -46,6 +46,8 @@ export function TavernView() {
     let seen = false;
     /** 다음에 읽으면 걸어가는 모습 없이 그 자리로 바로 옮긴다. */
     let behind = true;
+    /** 알던 세션이 빠져 있어 다시 읽는 동안 들고 있는 앞의 목록. 끊기거나 실패하면 버리고 처음부터 두 번 읽는다. */
+    let before: RunningSession[] | undefined;
     let lastFrame = 0;
     let seats = "";
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -60,6 +62,7 @@ export function TavernView() {
           const now = performance.now();
           if (now - lastFrame > BREAK) {
             behind = true;
+            before = undefined;
             watch.refresh();
           }
           lastFrame = now;
@@ -77,16 +80,20 @@ export function TavernView() {
     const watch = watchRunningSessions({
       read(sessions) {
         if (!behind) guests.follow(sessions);
-        else if (!guests.catchUp(sessions)) return watch.refresh();
+        else if (!guests.catchUp(sessions, before)) {
+          before = sessions;
+          return watch.refresh();
+        }
         behind = false;
         seen = true;
         const now: SeatCount[] = guests.tables().map((t) => t?.seats ?? 4);
         if (now.join() !== seats) tavern.setSeats(now);
         seats = now.join();
-        setSessions(sessions);
+        setSessions(guests.sessions());
         setReading({ state: sessions.length || guests.list().length ? "some" : "none" });
       },
       fail(e) {
+        before = undefined;
         setReading({ state: "failed", seen, why: errText(e) });
       },
     });
@@ -112,7 +119,7 @@ export function TavernView() {
       {sessions.length > 0 && (
         <ul className="tavern-list" aria-label="지금 도는 Claude 세션">
           {linesOf(sessions).map((line, i) => (
-            <li key={sessions[i].pid}>{line}</li>
+            <li key={sessions[i].session_id}>{line}</li>
           ))}
         </ul>
       )}

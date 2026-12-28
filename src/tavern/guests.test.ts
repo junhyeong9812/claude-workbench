@@ -264,13 +264,35 @@ describe("주점의 모험가", () => {
     expect([freed, ...before]).not.toContain(null);
 
     // 첫 목록에서 빠진 이가 있으면 다시 읽을 때까지 그대로다
-    expect(guests.catchUp([late, still, fresh])).toBe(false);
+    const first = [late, still, fresh];
+    expect(guests.catchUp(first)).toBe(false);
     expect(guests.list().map((g) => g.id)).toEqual(["gone", ...stayed]);
-    expect(guests.catchUp([blinked, still, fresh])).toBe(true);
+    expect(guests.catchUp([blinked, still, fresh], first)).toBe(true);
 
     expect(guests.list().map((g) => g.id)).toEqual([...stayed, "fresh"]);
     expect(chairOf(guest(guests, "fresh"))?.table).toBe(freed);
     expect(chairsOf(guests, stayed)).toEqual(before);
+
+    // 또 다시 열 때도 처음부터 두 번 읽는다
+    const next = session("next", "idle", "/work/next");
+    const again = [late, still, fresh, next];
+    expect(guests.catchUp(again)).toBe(false);
+    expect(guests.catchUp(again, again)).toBe(true);
+    expect(chairOf(guest(guests, "next"))?.table).toBe(before[0]?.table);
+  });
+
+  it("아직 떠나지 않은 세션은 의자가 없거나 한 번 빠졌어도 읽어 줄 목록에 있다", () => {
+    const guests = createGuests();
+    const ids = () => guests.sessions().map((s) => s.session_id);
+    const all = idlers(9);
+    guests.follow(all);
+    expect(ids()).toEqual(all.map((s) => s.session_id));
+    guests.follow(all.slice(1));
+    expect(ids()).toContain("s1");
+    guests.follow(all.slice(1));
+    // 걸어 나가는 모습은 아직 있다
+    expect(guest(guests, "s1").act).not.toBe("sit");
+    expect(ids()).toEqual(all.slice(1).map((s) => s.session_id));
   });
 
   it("다른 저장소를 고치기 시작한 세션은 그 프로젝트의 자리로 옮겨 앉는다", () => {

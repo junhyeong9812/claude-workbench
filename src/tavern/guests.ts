@@ -43,13 +43,16 @@ export interface Guests {
   follow(sessions: RunningSession[]): void;
   /**
    * 화면을 열었을 때와 가려졌다 돌아왔을 때 `follow` 대신 쓴다. 걷는 모습 없이 모두 지금 상태의 자리로 옮긴다.
-   * 알던 세션이 목록에 없으면 아무것도 바꾸지 않고 false를 돌려준다. 바로 다시 읽어서 또 부르면, 두 번 다 없는 이만 떠난다.
+   * 알던 세션이 목록에 없으면 아무것도 바꾸지 않고 false를 돌려준다. 바로 다시 읽어서 앞의 목록을 `before`로 함께 넘기면,
+   * 두 번 다 없는 이만 떠난다.
    */
-  catchUp(sessions: RunningSession[]): boolean;
+  catchUp(sessions: RunningSession[], before?: RunningSession[]): boolean;
   /** 시간을 dt초 보낸다. */
   update(dt: number): void;
   /** 지금의 모험가 전부. 화면 밖을 걷는 이도 들어 있다. 의자가 없어 앉지 못한 이는 없다. */
   list(): Guest[];
+  /** 아직 떠나지 않은 세션 전부. 의자가 없는 이와 한 번 빠진 이도 들어 있다. */
+  sessions(): RunningSession[];
   /** `TABLES`와 같은 차례의 테이블 넷. 아무도 쓰지 않으면 null. */
   tables(): (Table | null)[];
   /** 카운터를 함께 쓰는 프로젝트들과, 카운터 의자 수를 넘은 세션의 수. */
@@ -138,8 +141,6 @@ export function createGuests(): Guests {
   const walkers = new Map<string, Walker>();
   const tables: ({ repo: string; seats: SeatCount } | null)[] = TABLES.map(() => null);
   let floor: Floor = floorWith(TABLES.map(() => 4));
-  /** 다시 읽기를 기다리는 동안, 앞의 목록에 없던 세션들. */
-  let doubted: Set<string> | null = null;
 
   const present = () => [...walkers.values()].filter((w) => w.missed < MISSES);
   const seatsAt = (place: number) => (place === COUNTER ? STOOLS : tableSet(TABLES[place], tables[place]?.seats ?? 4).seats);
@@ -363,19 +364,14 @@ export function createGuests(): Guests {
 
   return {
     follow,
-    catchUp(sessions) {
-      const here = new Set(sessions.map((s) => s.session_id));
-      const missing = present().filter((w) => !here.has(w.id));
-      if (missing.length && !doubted) {
-        doubted = new Set(missing.map((w) => w.id));
-        return false;
-      }
+    catchUp(sessions, before) {
+      const missing = present().filter((w) => !sessions.some((s) => s.session_id === w.id));
+      if (missing.length && !before) return false;
       // 새로 온 이를 앉히기 전에 지워야 그 자리에 앉을 수 있다
       for (const w of missing) {
-        if (doubted?.has(w.id)) walkers.delete(w.id);
-        else w.missed = 0; // 앞의 목록에는 있었으니 이번이 처음 빠진 것이다
+        if (before?.some((s) => s.session_id === w.id)) w.missed = 0; // 이번이 처음 빠진 것이다
+        else walkers.delete(w.id);
       }
-      doubted = null;
       follow(sessions);
       settle();
       return true;
@@ -389,6 +385,7 @@ export function createGuests(): Guests {
       for (const w of [...walkers.values()]) if (!w.out) advance(w, slow.has(w) ? dt * 0.75 : dt);
     },
     list: () => [...walkers.values()].filter((w) => !w.out).map(({ id, session, at, lift, facing, act, step, mark, job, hair, cloak }) => ({ id, session, at, lift, facing, act, step, mark, job, hair, cloak })),
+    sessions: () => present().map((w) => w.session),
     tables: () => tables.map((t, place) => t && { ...t, extra: Math.max(0, present().filter((w) => w.place === place).length - t.seats) }),
     counter() {
       const group = present().filter((w) => w.place === COUNTER);
