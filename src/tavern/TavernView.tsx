@@ -4,7 +4,7 @@ import { errText } from "../utils/error";
 import { drawGuest, drawPet, drawThread } from "./cast/stage";
 import { createGuests } from "./guests";
 import type { SeatCount } from "./layout";
-import { createPets } from "./pets";
+import { checkedBy, createPets } from "./pets";
 import { createTags, linesOf } from "./tags";
 import { startTavern, type Tavern } from "./tavern";
 
@@ -73,7 +73,7 @@ export function TavernView() {
           lastFrame = now;
           if (!seen) return;
           const troop = pets.list();
-          for (const g of guests.list()) drawGuest(batch, fx, g, time, calm.matches, troop.find((p) => p.owner === g.id && p.stage === "check"));
+          for (const g of guests.list()) drawGuest(batch, fx, g, time, calm.matches, checkedBy(g, troop));
           for (const p of troop) drawPet(batch, fx, p, time, calm.matches);
           for (const { g, p } of tags.follow(guests, pets, frame, mouse)) drawThread(batch, g, p, time, calm.matches);
         },

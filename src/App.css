@@ -6290,10 +6290,10 @@ body {
   font-weight: 600;
   line-height: 17px;
 }
-/* 펫의 주인 이름 — 이웃한 펫의 몸을 덮지 않게 좁힌다. 전체 이름은 마우스를 올리면 나온다 */
+/* 펫의 주인 이름 — 여럿이 늘어서도 읽히게 짧게 자른다. 전체 이름은 마우스를 올리면 나온다 */
 .tavern-owner {
   max-width: 84px;
-  padding: 0 4px;
+  padding: 0 3px;
   font-size: 10px;
   line-height: 13px;
 }

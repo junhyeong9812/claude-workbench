@@ -339,7 +339,7 @@ fn ended_early(path: &Path) -> bool {
             let last: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
             let text = last["message"]["content"][0]["text"].as_str().unwrap_or_default();
             ended = last["isApiErrorMessage"] == true
-                || (last["type"] == "user" && text.starts_with("[Request interrupted by user"));
+                || (last["type"] == "user" && text.starts_with("[Request interrupted"));
             ControlFlow::Break(())
         })
     });
@@ -1134,6 +1134,9 @@ mod tests {
         agent(&base, "stopped", None, false, 50, &[calls_a_tool(), stop.clone()]);
         let in_a_tool = interrupted("[Request interrupted by user for tool use]");
         agent(&base, "stopped-in-a-tool", None, false, 50, &[calls_a_tool(), in_a_tool]);
+        // This wording is in the CLI's binary; no transcript here has ended with it yet.
+        let with_session = interrupted("[Request interrupted: the session ended before this agent finished. Nobody asked it to stop.]");
+        agent(&base, "stopped-with-session", None, false, 50, &[calls_a_tool(), with_session]);
         // The usage limit ends a subagent too.
         let mut limit = agent_line("assistant", serde_json::json!({ "type": "text", "text": "limit reached" }));
         limit["isApiErrorMessage"] = true.into();
@@ -1148,6 +1151,7 @@ mod tests {
                 ("stopped", Stopped),
                 ("stopped-by-limit", Stopped),
                 ("stopped-in-a-tool", Stopped),
+                ("stopped-with-session", Stopped),
                 ("works-again", Running),
             ])
         );

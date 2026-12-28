@@ -47,7 +47,7 @@ export interface Tavern {
  * WebGL2를 쓸 수 없으면 던진다.
  */
 export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Cast): Tavern {
-  const renderer = createRenderer(canvas, { width: VIEW.w, height: VIEW.h, letterbox: [0.06, 0.05, 0.07] });
+  const renderer = createRenderer(canvas, { width: VIEW.w, height: VIEW.h, letterbox: [0.06, 0.05, 0.07], autoResize: false });
   setFrame(VIEW.w, VIEW.h);
   let shell!: Builder;
   const baked = bakeScene({
@@ -107,6 +107,15 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Ca
     renderer.setEnvironment(environment(look, hour));
   };
 
+  // 엔진은 CSS 크기가 바뀔 때만 캔버스를 다시 잰다. 배율이 다른 모니터로 옮기면 크기는 그대로라, 프레임마다 여기서 잰다
+  const fit = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const box = canvas.getBoundingClientRect();
+    const w = Math.round(box.right * dpr) - Math.round(box.left * dpr);
+    const h = Math.round(box.bottom * dpr) - Math.round(box.top * dpr);
+    if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) Object.assign(canvas, { width: w, height: h });
+  };
+
   let time = 0;
   const loop = createLoop({
     update(dt) {
@@ -116,6 +125,7 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Ca
     },
     render() {
       followClock();
+      fit();
       renderer.begin(CAMERA, time);
       life.draw(renderer.batch, 0, CAMERA);
       life.draw(renderer.batch, 1, CAMERA);

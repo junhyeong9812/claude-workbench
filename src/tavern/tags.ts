@@ -179,14 +179,22 @@ export function createTags(layer: HTMLElement) {
           }
       };
 
-      // 펫의 주인 이름은 늘 펫 바로 아래에 있고, 모험가의 이름이 비켜 간다
+      // 펫의 주인 이름은 늘 펫의 발밑에 있고, 모험가의 이름이 비켜 간다
       const owned = new Set<string>();
       for (const { p, box } of shown) {
         if (!p) continue;
         owned.add(p.id);
         const tag = tagFor(owners, p.id, "tavern-owner");
         const { w, h } = tag.write([nameOf(sessions.get(p.owner)!)], p.cloak);
-        const at = { x: Math.max(room.x, Math.min(room.x + room.w - w, box.x + (box.w - w) / 2)), y: Math.min(room.y + room.h - h, box.y + box.h), w, h };
+        const [y, middle] = [Math.min(room.y + room.h - h, box.y + box.h), box.x + box.w / 2];
+        let x = middle - w / 2;
+        // 옆에 선 펫의 몸을 덮으면 반대쪽으로 민다. 걷는 펫은 잠깐 지나갈 뿐이라 보지 않는다
+        if (!p.walking)
+          for (const { p: o, box: b } of shown) {
+            if (!o || o === p || o.walking || b.y >= y + h || b.y + b.h <= y || b.x >= x + w || b.x + b.w <= x) continue;
+            x = b.x + b.w / 2 < middle ? b.x + b.w : b.x - w;
+          }
+        const at = { x: Math.max(room.x, Math.min(room.x + room.w - w, x)), y, w, h };
         tag.move(at);
         labels.push(at);
       }

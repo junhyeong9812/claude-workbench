@@ -1,23 +1,23 @@
 // 여우 — 네발. 짐은 두 귀로 이고, 두루마리는 턱 밑에 문다.
-import { footAt, rowsDown } from "./adventurer";
-import { type Animal, PET_STRIDE, type Pen, type View } from "./petparts";
+import { type Animal, type Pen, stepAt, type View } from "./petparts";
 
 /** 여우의 네 발: 왼쪽 끝과 바닥 줄. 대각선 짝이 함께 디딘다. 먼 발부터. */
-export function paws(walking: boolean, q: number, back: boolean) {
+function paws(walking: boolean, q: number, back: boolean) {
   const spots = back
     ? [{ x: 3, y: -4, k: 6, far: true }, { x: -6, y: -1, k: 0, far: true }, { x: 6, y: -2, k: 0, far: false }, { x: -3, y: 1, k: 6, far: false }]
     : [{ x: 4, y: 0, k: 6, far: true }, { x: -4, y: -3, k: 0, far: true }, { x: 1, y: 2, k: 0, far: false }, { x: -7, y: -1, k: 6, far: false }];
   return spots.map(({ x, y, k, far }) => {
-    const { ahead, lift } = walking ? footAt(q + k, PET_STRIDE / 4) : { ahead: 0, lift: 0 };
-    return { x: x + ahead, y: y - lift + (walking ? rowsDown(q, ahead, back) : 0), far, lift };
+    const at = walking ? stepAt(q, k, back) : { x: 0, y: 0 };
+    return { x: x + at.x, y: y + at.y, far };
   });
 }
 
 const rises = (v: View) => (v.walking && v.q % 6 < 3 ? -1 : 0);
 
-function body({ layer, put }: Pen, { back, act, q, walking }: View) {
+function body({ layer, put }: Pen, v: View) {
+  const { back, act, q, walking } = v;
   const reading = act === "inspect";
-  const rise = walking && q % 6 < 3 ? -1 : 0;
+  const rise = rises(v);
   const wag = walking ? (q % 12 < 6 ? 0 : 1) : act === "take" ? (q % 2) * 2 : q % 2;
   const aside = reading ? -7 : 0;
   const nod = act === "sniff" ? 7 + (q % 2) : reading ? 2 : act === "take" ? -1 : 0;

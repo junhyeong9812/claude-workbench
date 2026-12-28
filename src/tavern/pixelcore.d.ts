@@ -64,7 +64,7 @@ declare module "*/pixelcore/gfx/renderer.js" {
   }
   export function createRenderer(
     canvas: HTMLCanvasElement,
-    opts: { width: number; height: number; letterbox?: number[] },
+    opts: { width: number; height: number; letterbox?: number[]; autoResize?: boolean },
   ): Renderer;
 }
 declare module "*/pixelcore/core/loop.js" {
