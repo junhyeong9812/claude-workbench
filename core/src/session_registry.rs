@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::claude_cli::is_scratch_dir;
 use crate::codex_rollout::parse_rfc3339_ms;
 use crate::jsonl::{
     agent_transcripts, find_session_jsonl, locations_from_input, map_tool_kind, Content, RawRecord,
@@ -94,7 +95,8 @@ fn ps(pid: u32, column: &str) -> io::Result<Option<String>> {
     Err(io::Error::other(format!("ps: {} {}", out.status, complaint.trim())))
 }
 
-/// The sessions in `sessions_dir` whose process is still running.
+/// The sessions in `sessions_dir` whose process is still running. The ones this app
+/// starts for itself, in its scratch folders, are not the user's and are left out.
 ///
 /// `is_alive` gets the file's `pid` and `procStart` — [`is_session_process`] in
 /// production; it is a parameter so tests need no real process.
@@ -126,6 +128,9 @@ pub fn list_sessions(
         else {
             continue;
         };
+        if is_scratch_dir(Path::new(&s.cwd)) {
+            continue;
+        }
         if is_alive(s.pid, s.proc_start.as_deref())? {
             running.push(s);
         }

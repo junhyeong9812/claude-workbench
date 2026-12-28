@@ -25,3 +25,59 @@ export interface RunningSession {
  * "도는 세션이 없다"는 뜻이다. */
 export const fetchRunningSessions = (): Promise<RunningSession[]> =>
   invoke<RunningSession[]>("claude_running_sessions");
+
+/** 조회 주기. 답이 온 뒤부터 잰다 — 한 번에 0.1초쯤 걸린다. */
+const POLL_MS = 2000;
+
+/**
+ * 멈출 때까지 세션 목록을 되풀이해 읽는다. 창이 가려진 동안은 읽지 않는다.
+ * `refresh`는 기다리지 않고 바로 새로 읽는다.
+ */
+export function watchRunningSessions(on: {
+  read(sessions: RunningSession[]): void;
+  fail(error: unknown): void;
+}): { refresh(): void; stop(): void } {
+  let stopped = false;
+  let timer: number | undefined;
+  let asking = false;
+  /** 묻는 사이에 `refresh`가 왔다 — 오는 답은 옛것이라 버리고 다시 묻는다. */
+  let again = false;
+
+  // setInterval이 아니라 매번 다시 건다 — 느린 조회가 겹쳐 쌓이지 않게.
+  const later = () => {
+    timer = window.setTimeout(ask, POLL_MS);
+  };
+  const ask = async () => {
+    window.clearTimeout(timer);
+    if (document.hidden) return later();
+    asking = true;
+    let tell: () => void;
+    try {
+      const sessions = await fetchRunningSessions();
+      tell = () => on.read(sessions);
+    } catch (e) {
+      tell = () => on.fail(e);
+    }
+    asking = false;
+    if (stopped) return;
+    if (again) {
+      again = false;
+      void ask();
+      return;
+    }
+    later();
+    tell();
+  };
+  void ask();
+
+  return {
+    refresh() {
+      if (asking) again = true;
+      else void ask();
+    },
+    stop() {
+      stopped = true;
+      window.clearTimeout(timer);
+    },
+  };
+}

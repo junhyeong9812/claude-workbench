@@ -44,9 +44,15 @@ declare module "*/pixelcore/gfx/renderer.js" {
     pinZ(floor: number, footY?: number): void;
     rect(x: number, y: number, w: number, h: number, color: number): void;
   }
+  export interface Fx {
+    style(s: object): void;
+    ellipse(x: number, y: number, rx: number, ry: number, color: number, alpha?: number): void;
+  }
   export interface Renderer {
     batch: Batch;
-    fx: object;
+    fx: Fx;
+    /** 그림이 캔버스에 놓인 자리(기기 px). */
+    layout: { scale: number; x: number; y: number };
     camera: { x: number; y: number };
     setLayers(layers: object[]): void;
     setEnvironment(env: object): void;

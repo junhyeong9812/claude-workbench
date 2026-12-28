@@ -1,4 +1,5 @@
 import { SKIES } from "./daylight";
+import { mixHex } from "./pixelcore/core/math.js";
 import { materialId } from "./pixelcore/gfx/material.js";
 import { buildPalette, lampRamp, rampFrom } from "./pixelcore/gfx/palette.js";
 
@@ -13,7 +14,6 @@ export const STONE = rampFrom([0x1a1922, 0x67626a, 0xc4b9a8], 8);
 export const PLASTER = rampFrom([0x2c2028, 0xa3866a, 0xf4e0b6], 9);
 export const IRON = rampFrom([0x12121a, 0x44444f, 0xa0a0aa], 5);
 export const CLOTH = rampFrom([0x2a0e1a, 0x8e2c34, 0xe67c5c], 7);
-export const TEAL = rampFrom([0x101c26, 0x2c5458, 0x7aa694], 6);
 export const GOLD = rampFrom([0x3a2018, 0xa8742c, 0xf6d47c], 5);
 export const DIRT = rampFrom([0x211a20, 0x846848, 0xe2c290], 8);
 export const GRASS = rampFrom([0x10201e, 0x42743e, 0xa9c862], 8);
@@ -27,7 +27,24 @@ export const BOTTLES = [
   [0x1c3048, 0x34587c, 0x5488b0, 0xa8d4ec],
 ];
 
-const INSIDE = [FLOOR, WOOD, TIMBER, STONE, PLASTER, IRON, CLOTH, TEAL, GOLD];
+/** 캐릭터의 살색. */
+export const SKIN = [0xa8603f, 0xe6a273, 0xffd6a8];
+/** 망토 = 프로젝트. 어두운 쪽부터 넷. 테이블의 깔개도 같은 색이다. */
+export const CLOAKS = {
+  blue: [0x1a2a64, 0x2a50b0, 0x4684ec, 0x98c8ff],
+  yellow: [0x64360e, 0xba7612, 0xf2b826, 0xffea80],
+  green: [0x0c403c, 0x14805e, 0x30bc80, 0x98f0b4],
+  purple: [0x3c1656, 0x7a30a8, 0xb860e0, 0xeab0ff],
+  /** 테이블이 없는 프로젝트 — 카운터에 앉는다. 이미 있는 색이다. */
+  red: [CLOTH[0], CLOTH[2], CLOTH[4], CLOTH[6]],
+};
+export type Cloak = keyof typeof CLOAKS;
+/** 테이블 넷의 색, layout.ts의 TABLES와 같은 차례. */
+export const TABLE_CLOAKS: Cloak[] = ["blue", "yellow", "green", "purple"];
+/** 깔개: 망토의 어두운 두 단계와 그 사이. */
+export const RUGS = TABLE_CLOAKS.map((c) => [CLOAKS[c][0], mixHex(CLOAKS[c][0], CLOAKS[c][1], 0.5), CLOAKS[c][1]]);
+
+const INSIDE = [FLOOR, WOOD, TIMBER, STONE, PLASTER, IRON, CLOTH, GOLD];
 const OUTSIDE = [DIRT, GRASS, LEAF, YARD_WOOD];
 export const RAMPS = [...INSIDE, ...OUTSIDE, ...BOTTLES];
 // 캐릭터의 색이 들어갈 자리를 남기려고(팔레트는 256색까지다) 등불빛이 거의 드러나지 않는 재질은 뺀다
@@ -50,4 +67,4 @@ export const outdoorTones = () =>
 export const UNLIT = { unlit: true };
 
 /** 화면에 나오는 모든 색. 배열이 바뀌면 엔진이 색 표를 새로 짓느라 멈칫하므로 하나만 둔다. */
-export const PALETTE = buildPalette({ ramps: [...RAMPS, ...warm.values(), ...cool.values(), ...SKIES], colors: FIRE });
+export const PALETTE = buildPalette({ ramps: [...RAMPS, SKIN, ...Object.values(CLOAKS), ...RUGS, ...warm.values(), ...cool.values(), ...SKIES], colors: FIRE });

@@ -2,7 +2,7 @@ import { createLoop } from "./pixelcore/core/loop.js";
 import { hash2 } from "./pixelcore/core/rng.js";
 import { setFrame } from "./pixelcore/core/scale.js";
 import type { PixelBuf } from "./pixelcore/gfx/pixelbuf.js";
-import { type Batch, createRenderer, type Renderer } from "./pixelcore/gfx/renderer.js";
+import { type Batch, createRenderer, type Fx, type Renderer } from "./pixelcore/gfx/renderer.js";
 import { createLife } from "./pixelcore/live/life.js";
 import { createLobes } from "./pixelcore/lobes.js";
 import { rise } from "./pixelcore/lobes/rise.js";
@@ -27,6 +27,15 @@ const CAMERA = { x: 0, y: 0 };
 const flicker = (time: number, id: number, amount: number) =>
   1 + (hash2(Math.floor(time * 8), id, SEED) - 0.5) * 2 * amount;
 
+/** 장면 위에서 움직이는 이들. 주점은 때맞춰 부르기만 한다. */
+export interface Cast {
+  update(dt: number): void;
+  /** `frame`은 장면이 화면에 놓인 자리(CSS px)다. */
+  draw(batch: Batch, fx: Fx, time: number, frame: Frame): void;
+}
+/** 장면의 (0, 0)이 놓인 자리와, 장면 1px의 크기. */
+export type Frame = { x: number; y: number; scale: number };
+
 export interface Tavern {
   /** 테이블마다의 자리 수. 가구를 다시 짓는다. */
   setSeats(seats: SeatCount[]): void;
@@ -37,7 +46,7 @@ export interface Tavern {
  * 주점을 캔버스에 그리기 시작한다. `now`가 빛의 시각을 정한다.
  * WebGL2를 쓸 수 없으면 던진다.
  */
-export function startTavern(canvas: HTMLCanvasElement, now: () => Date): Tavern {
+export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Cast): Tavern {
   const renderer = createRenderer(canvas, { width: VIEW.w, height: VIEW.h, letterbox: [0.06, 0.05, 0.07] });
   setFrame(VIEW.w, VIEW.h);
   let shell!: Builder;
@@ -103,6 +112,7 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date): Tavern 
     update(dt) {
       time += dt;
       life.update(dt, CAMERA);
+      cast.update(dt);
     },
     render() {
       followClock();
@@ -110,6 +120,9 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date): Tavern 
       life.draw(renderer.batch, 0, CAMERA);
       life.draw(renderer.batch, 1, CAMERA);
       drawFlames(renderer.batch, time);
+      const { x, y, scale } = renderer.layout;
+      const dpr = window.devicePixelRatio || 1;
+      cast.draw(renderer.batch, renderer.fx, time, { x: x / dpr, y: y / dpr, scale: scale / dpr });
       life.drawFx(renderer.fx);
       addLights(renderer, look, time);
       renderer.end();

@@ -30,6 +30,11 @@ export const TABLES: Spot[] = [
   { a: 8.6, b: 22.8 },
   { a: 21.6, b: 22.8 },
 ];
+/** 천장을 받치는 두 기둥. */
+export const PILLARS: Spot[] = [
+  { a: 16, b: 11.4 },
+  { a: 16, b: 22.8 },
+];
 export type SeatCount = 4 | 6 | 8;
 export const TABLE_H = 13;
 const TABLE_RADIUS = { 4: 1.75, 6: 2.25, 8: 2.75 };
@@ -58,13 +63,9 @@ export const DOOR = { a: ROOM.a, b: 17, w: 4 };
 /** 마당 너머의 길. b 방향으로 화면을 가로지르고 양 끝은 화면 밖이다. */
 export const ROAD = { a0: 37, a1: 45, b0: -14, b1: 40 };
 
-/** 문에서 길까지, 그리고 길의 양 끝까지 걷는 경유점. */
-export const WAY_OUT: Spot[] = [
-  { a: 27.5, b: DOOR.b },
-  { a: DOOR.a, b: DOOR.b },
-  { a: 41, b: DOOR.b },
-];
-export const ROAD_ENDS: Spot[] = [
-  { a: 41, b: -8 },
-  { a: 41, b: 31 },
-];
+/** 길의 세 줄(a). 기다리는 이는 가장 안쪽에 서서 머리 위 표시가 걷는 이를 덮지 않는다. */
+export const LANES = { wait: 38, away: 41, back: 44 };
+/** 길의 이쪽 끝(b). 오른쪽 위의 화면 밖이라 여기서 나타나고 사라진다. */
+export const ROAD_END = -9;
+/** 걷는 이가 되돌아서는 저쪽 끝(b). */
+export const ROAD_TURN = 33;

@@ -1,29 +1,122 @@
 import { useEffect, useRef, useState } from "react";
-import { startTavern } from "./tavern";
+import { watchRunningSessions } from "../state/runningSessions";
+import { errText } from "../utils/error";
+import { drawGuest } from "./cast/stage";
+import { createGuests } from "./guests";
+import type { SeatCount } from "./layout";
+import { createTags } from "./tags";
+import { startTavern, type Tavern } from "./tavern";
 
-/** 주점 화면. 떠나면 그리기와 WebGL 컨텍스트를 함께 내린다. */
+/** 화면을 떠났다 돌아와도 프로젝트의 테이블과 색이 그대로이도록 앱이 켜져 있는 동안 기억한다. */
+const guests = createGuests();
+
+/** 그리기가 이만큼(ms) 끊겼으면 화면이 가려졌던 것으로 본다. */
+const BREAK = 1000;
+
+type Reading = { state: "first" | "none" | "some" } | { state: "failed"; seen: boolean; why: string };
+
+/** 주점 화면. 떠나면 조회와 그리기를 멈추고 WebGL 컨텍스트를 내린다. */
 export function TavernView() {
   const hostRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reading, setReading] = useState<Reading>({ state: "first" });
 
   useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
     // 컨텍스트를 버린 캔버스는 다시 쓸 수 없어서 열 때마다 새로 만든다.
     const canvas = document.createElement("canvas");
-    hostRef.current?.append(canvas);
-    let tavern: ReturnType<typeof startTavern> | undefined;
+    const layer = document.createElement("div");
+    layer.className = "tavern-tags";
+    host.append(canvas, layer);
+    const leave = () => {
+      canvas.remove();
+      layer.remove();
+    };
+
+    const tags = createTags(layer);
+    let mouse: { x: number; y: number } | null = null;
+    const point = (e: PointerEvent) => {
+      const box = host.getBoundingClientRect();
+      mouse = e.type === "pointerleave" ? null : { x: e.clientX - box.left, y: e.clientY - box.top };
+    };
+
+    /** 이번에 연 뒤로 한 번이라도 읽었다. 그전의 모습은 옛것이라 그리지 않는다. */
+    let seen = false;
+    /** 다음에 읽으면 걸어가는 모습 없이 그 자리로 바로 옮긴다. */
+    let behind = true;
+    let lastFrame = 0;
+    let seats = "";
+
+    let tavern: Tavern;
     try {
-      tavern = startTavern(canvas, () => new Date());
+      tavern = startTavern(canvas, () => new Date(), {
+        update(dt) {
+          if (seen) guests.update(dt);
+        },
+        draw(batch, fx, time, frame) {
+          const now = performance.now();
+          if (now - lastFrame > BREAK) {
+            behind = true;
+            watch.refresh();
+          }
+          lastFrame = now;
+          if (!seen) return;
+          for (const g of guests.list()) drawGuest(batch, fx, g, time);
+          tags.follow(guests, frame, mouse);
+        },
+      });
     } catch (e) {
       console.error("주점을 열지 못했습니다", e);
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
+      return leave;
     }
+    lastFrame = performance.now(); // 장면을 짓느라 걸린 시간은 끊긴 것이 아니다
+    const watch = watchRunningSessions({
+      read(sessions) {
+        guests.follow(sessions);
+        if (behind) guests.settle();
+        behind = false;
+        seen = true;
+        const now: SeatCount[] = guests.tables().map((t) => t?.seats ?? 4);
+        if (now.join() !== seats) tavern.setSeats(now);
+        seats = now.join();
+        setReading({ state: sessions.length || guests.list().length ? "some" : "none" });
+      },
+      fail(e) {
+        setReading({ state: "failed", seen, why: errText(e) });
+      },
+    });
+    host.addEventListener("pointermove", point);
+    host.addEventListener("pointerleave", point);
+
     return () => {
-      tavern?.dispose();
-      canvas.remove();
+      watch.stop();
+      host.removeEventListener("pointermove", point);
+      host.removeEventListener("pointerleave", point);
+      tavern.dispose();
+      leave();
     };
   }, []);
 
   if (error !== null)
     return <div className="tavern-note">주점을 그릴 수 없습니다. 이 화면에는 WebGL2가 필요합니다. ({error})</div>;
-  return <div className="tavern-view" ref={hostRef} />;
+  const note = noteOf(reading);
+  return (
+    <div className="tavern-view">
+      <div className="tavern-stage" ref={hostRef} />
+      {note && (
+        <div className={`tavern-status${reading.state === "failed" ? " tavern-status-failed" : ""}`} role="status">
+          {note}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function noteOf(r: Reading): string | null {
+  if (r.state === "first") return "세션을 읽는 중…";
+  if (r.state === "none") return "지금 도는 Claude 세션이 없습니다.";
+  if (r.state === "failed") return `세션을 읽지 못했습니다${r.seen ? " — 마지막으로 읽은 모습입니다" : ""}. (${r.why})`;
+  return null;
 }

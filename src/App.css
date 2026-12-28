@@ -6230,12 +6230,90 @@ body {
   position: relative;
   overflow: hidden;
 }
-.tavern-view canvas {
+.tavern-stage {
+  position: absolute;
+  inset: 0;
+}
+.tavern-stage canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   image-rendering: pixelated;
+}
+/* 이름표의 바탕은 앱의 테마를 따르지 않는다 — 언제나 그림 위에 놓인다 */
+.tavern-tags {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.tavern-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  max-width: 180px;
+  padding: 0 5px;
+  border-left: 2px solid var(--tavern-cloak);
+  border-radius: 3px;
+  background: rgba(20, 15, 22, 0.86);
+  color: #f4ead8;
+  font-size: 11px;
+  line-height: 15px;
+}
+.tavern-tag[hidden] {
+  display: none;
+}
+.tavern-tag > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tavern-plate {
+  border: 1px solid var(--tavern-cloak);
+  border-radius: 4px;
+  padding: 0 7px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+}
+/* 카운터는 여러 프로젝트가 함께 써서 이름이 길어진다 — 줄이지 않고 줄을 바꾼다 */
+.tavern-plate > div {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.tavern-tip {
+  max-width: 340px;
+  padding: 5px 10px;
+  border: 1px solid var(--tavern-cloak);
+  border-radius: 6px;
+  background: rgba(29, 24, 32, 0.95);
+  font-size: 13px;
+  line-height: 19px;
+}
+.tavern-tip > div:first-child {
+  color: #ffffff;
+  font-weight: 600;
+}
+.tavern-tip > div:nth-child(n + 3) {
+  color: #d3c6b2;
+  font-size: 12px;
+}
+.tavern-status {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 24px);
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: rgba(20, 15, 22, 0.86);
+  color: #f4ead8;
+  overflow-wrap: anywhere;
+}
+.tavern-status-failed {
+  border: 1px solid var(--st-fail);
 }
 .tavern-note {
   flex: 1;

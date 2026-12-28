@@ -1,8 +1,8 @@
 import type { PixelBuf } from "./pixelcore/gfx/pixelbuf.js";
 import { patternOf } from "./pixelcore/paint/form-material.js";
 import { arcPoints, type SlantRow } from "./pixelcore/paint/slant.js";
-import { BOTTLES, CLOTH, FLOOR, GOLD, IRON, LEAF, PLASTER, STONE, TEAL, TIMBER, UNLIT, WOOD } from "./colors";
-import { CELL, DOOR, ROOM, TABLES, WALL_H } from "./layout";
+import { BOTTLES, CLOTH, FLOOR, GOLD, IRON, LEAF, PLASTER, RUGS, STONE, TIMBER, UNLIT, WOOD } from "./colors";
+import { CELL, DOOR, PILLARS, ROOM, TABLES, WALL_H } from "./layout";
 import { type Builder, grain, material, SEED, solid, sprite } from "./paint";
 
 const A = ROOM.a * CELL;
@@ -27,12 +27,8 @@ export const WINDOW_H = { sill: 22, top: 48 };
 /** 벽난로의 가운데(왼쪽 뒷벽). 불은 tavern.ts가 여기에 피운다. */
 export const HEARTH = { a: 8, b: DOOR_B, half: 15 };
 /** 두 기둥에 건 등과 벽등(유리의 가운데), 카운터의 촛불. */
-const PILLARS = [
-  { a: 16 * CELL, b: 11.4 * CELL },
-  { a: 16 * CELL, b: 22.8 * CELL },
-];
 export const LANTERNS = [
-  ...PILLARS.map((p) => ({ a: p.a + 6, b: p.b + 1, h: 30 })),
+  ...PILLARS.map((p) => ({ a: p.a * CELL + 6, b: p.b * CELL + 1, h: 30 })),
   { a: 6, b: 86, h: 40 },
   { a: 78, b: 6, h: 42 },
   { a: 184, b: 6, h: 42 },
@@ -42,11 +38,11 @@ export const COUNTER_CANDLE = { a: 166, b: 27, h: 18 };
 export function paintRoom(s: Builder) {
   s.flat(0, 0, A, B, material(FLOOR, 5, { pattern: patternOf("boards", { cell: [58, 9], seed: SEED, relief: 0 }), wear: 0.1 }));
   rug(s, 26, DOOR_B - 14, A - 14, DOOR_B + 14);
-  for (const t of TABLES) {
-    s.disc(t.a * CELL, t.b * CELL, 35, material(TEAL, 2));
+  TABLES.forEach((t, i) => {
+    s.disc(t.a * CELL, t.b * CELL, 35, material(RUGS[i], 0));
     s.disc(t.a * CELL, t.b * CELL, 33, material(GOLD, 2));
-    s.disc(t.a * CELL, t.b * CELL, 31.5, material(TEAL, 3, { pattern: patternOf("weave", { cell: 4, seed: SEED, relief: 0 }) }));
-  }
+    s.disc(t.a * CELL, t.b * CELL, 31.5, material(RUGS[i], 2, { pattern: patternOf("weave", { cell: 4, seed: SEED, relief: 0 }) }));
+  });
   walls(s);
   hearth(s);
   bar(s);
@@ -244,7 +240,7 @@ function clutter(s: Builder) {
     s.build([{ kind: "post", at: [a, b], h: [0, 9], w: [8, 11], material: material(CLOTH, 4) }]);
     sprite(s.pb, a, b, 9, ["....g...g..", "..g.Gg.gG..", ".gGgGgGgGg.", "gGg.gGgGgGg", ".g.gGgGg.g.", "....gGg...."], { g: [LEAF, 3], G: [LEAF, 5] });
   }
-  for (const p of PILLARS) {
+  for (const p of PILLARS.map(({ a, b }) => ({ a: a * CELL, b: b * CELL }))) {
     s.build([
       { kind: "box", at: [p.a - 5, p.b - 5, p.a + 5, p.b + 5], h: 4, ...solid(STONE, 5) },
       { kind: "box", at: [p.a - 3, p.b - 3, p.a + 3, p.b + 3], h: [4, 46], ...solid(TIMBER, 5) },
