@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunningSession } from "../state/runningSessions";
 import { createGuests, type Guest, type Guests } from "./guests";
-import { ROAD, type Spot, TABLES, tableSet } from "./layout";
+import { ROAD, type SeatCount, type Spot, STOOLS, TABLES, tableSet, toScreen, VIEW } from "./layout";
 
 const session = (id: string, status: string | null, repo = "/work/shop"): RunningSession => ({
   pid: 1,
@@ -38,15 +38,22 @@ const watch = (guests: Guests, id: string, seconds: number): Guest[] =>
 const distance = (p: Spot, q: Spot) => Math.hypot(p.a - q.a, p.b - q.b);
 const onRoad = ({ at }: Guest) => at.a >= ROAD.a0 && at.a <= ROAD.a1 && at.b >= ROAD.b0 && at.b <= ROAD.b1;
 
-/** 앉은 의자: 몇 번째 테이블의 몇 번째 의자인가. 의자에 앉지 않았으면 null. 한 테이블에 넷까지일 때만 쓴다. */
-const chairOf = ({ act, at }: Guest) => {
+/** 앉은 의자: 몇 번째 테이블의 몇 번째 의자인가. 의자에 앉지 않았으면 null. seats는 테이블의 자리 수다. */
+const chairAt = ({ act, at }: Guest, seats: SeatCount) => {
   if (act !== "sit") return null;
   for (const [table, center] of TABLES.entries()) {
-    const chair = tableSet(center, 4).seats.findIndex((seat) => distance(seat, at) < 0.5);
+    const chair = tableSet(center, seats).seats.findIndex((seat) => distance(seat, at) < 0.5);
     if (chair >= 0) return { table, chair };
   }
   return null;
 };
+/** 한 테이블에 넷까지일 때의 의자. */
+const chairOf = (g: Guest) => chairAt(g, 4);
+const chairsOf = (guests: Guests, ids: string[]) => ids.map((id) => chairOf(guest(guests, id)));
+
+/** 한 프로젝트의 대기 세션 n개: s1, s2, … */
+const idlers = (n: number) => Array.from({ length: n }, (_, i) => session(`s${i + 1}`, "idle"));
+const tableFor = (guests: Guests, repo: string) => guests.tables().find((t) => t?.repo === repo);
 
 describe("주점의 모험가", () => {
   it("busy 세션은 길을 걷는다", () => {
@@ -106,5 +113,144 @@ describe("주점의 모험가", () => {
       expect(seen.map(chairOf)).not.toContain(null);
     }
     expect(guest(guests, "known").mark).toBeUndefined();
+  });
+
+  it("다른 세션이 끝나도 남은 세션의 테이블과 의자는 바뀌지 않는다", () => {
+    const guests = createGuests();
+    const [shop1, shop2] = [session("shop-1", "idle"), session("shop-2", "idle")];
+    const [diary1, diary2] = [session("diary-1", "idle", "/work/diary"), session("diary-2", "idle", "/work/diary")];
+    const album = session("album", "idle", "/work/album");
+    guests.follow([shop1, shop2, diary1, diary2, album]);
+    pass(guests, TRIP);
+    const stayed = ["shop-2", "diary-1", "diary-2", "album"];
+    const before = chairsOf(guests, stayed);
+    expect(before).not.toContain(null);
+    /** 세션이 떠나도록 같은 목록을 두 번 읽는다. */
+    const readTwice = (sessions: RunningSession[]) => {
+      for (let i = 0; i < 2; i += 1) {
+        guests.follow(sessions);
+        pass(guests, TRIP);
+      }
+    };
+
+    // 같은 테이블의 앞사람이 떠나고, 목록의 순서도 바뀐다
+    readTwice([album, diary2, diary1, shop2]);
+    expect(chairsOf(guests, stayed)).toEqual(before);
+    // 앞 테이블의 프로젝트가 통째로 떠난다
+    readTwice([album, diary2, diary1]);
+    expect(chairsOf(guests, stayed.slice(1))).toEqual(before.slice(1));
+  });
+
+  it("목록에서 한 번 빠진 세션은 남아 있고 연달아 두 번 빠지면 떠난다", () => {
+    const guests = createGuests();
+    const [leaver, other] = idlers(2);
+    const read = (...sessions: RunningSession[]) => {
+      guests.follow(sessions);
+      pass(guests, TRIP);
+      return guests.list().map((g) => g.id).sort();
+    };
+
+    expect(read(leaver, other)).toEqual(["s1", "s2"]);
+    expect(read(other)).toEqual(["s1", "s2"]);
+    // 돌아오면 다시 처음부터 센다
+    expect(read(leaver, other)).toEqual(["s1", "s2"]);
+    expect(read(other)).toEqual(["s1", "s2"]);
+    expect(read(other)).toEqual(["s2"]);
+  });
+
+  it("한 프로젝트의 세션이 4명을 넘으면 6석, 6명을 넘으면 8석이 된다", () => {
+    const guests = createGuests();
+    for (const [count, seats] of [[4, 4], [5, 6], [6, 6], [7, 8]] as const) {
+      guests.follow(idlers(count));
+      pass(guests, TRIP);
+
+      expect(tableFor(guests, "/work/shop")?.seats).toBe(seats);
+      const chairs = idlers(count).map((s) => chairAt(guest(guests, s.session_id), seats));
+      expect(chairs).not.toContain(null);
+      expect(new Set(chairs.map((c) => c?.table)).size).toBe(1);
+      expect(new Set(chairs.map((c) => c?.chair)).size).toBe(count);
+    }
+    // 일하러 나간 세션의 자리도 센다
+    guests.follow(idlers(7).map((s) => ({ ...s, status: "busy" })));
+    pass(guests, TRIP);
+    expect(tableFor(guests, "/work/shop")?.seats).toBe(8);
+  });
+
+  it("한 프로젝트의 세션이 8명을 넘으면 넘은 수를 알린다", () => {
+    const guests = createGuests();
+    const seated = idlers(8).map((s) => s.session_id);
+    for (const [count, extra] of [[8, 0], [9, 1], [10, 2]]) {
+      guests.follow(idlers(count));
+      pass(guests, TRIP);
+
+      expect(tableFor(guests, "/work/shop")).toMatchObject({ seats: 8, extra });
+      // 의자가 없는 이는 수로만 알린다
+      expect(guests.list().map((g) => g.id).sort()).toEqual(seated);
+      expect(seated.map((id) => chairAt(guest(guests, id), 8))).not.toContain(null);
+    }
+
+    guests.follow([...idlers(8), session("s9", "busy")]);
+    pass(guests, TRIP);
+    const ninth = guest(guests, "s9");
+    expect(ninth.act).toBe("walk");
+    expect(onRoad(ninth)).toBe(true);
+  });
+
+  it("다섯째 프로젝트의 세션은 카운터 의자에 앉는다", () => {
+    const guests = createGuests();
+    const early = ["p1", "p2", "p3", "p4"];
+    const late = ["p5-a", "p5-b"];
+    guests.follow([
+      ...early.map((id) => session(id, "idle", `/work/${id}`)),
+      ...late.map((id) => session(id, "idle", "/work/p5")),
+    ]);
+    pass(guests, TRIP);
+
+    expect(chairsOf(guests, early).map((c) => c?.table).sort()).toEqual([0, 1, 2, 3]);
+    const stools = late.map((id) => {
+      const { act, at } = guest(guests, id);
+      return act === "sit" ? STOOLS.findIndex((stool) => distance(stool, at) < 0.5) : -1;
+    });
+    expect(stools).not.toContain(-1);
+    expect(new Set(stools).size).toBe(2);
+  });
+
+  it("이어서 열어도 같은 직업이다", () => {
+    const ids = [
+      "0f6b1c52-8e0d-4b7a-9a43-5d1f2c7e9b10",
+      "3a94d7e8-21c5-4f06-b8de-70a1c94b6f3d",
+      "5c20e9ab-f713-4d98-8152-e36b0d84a7c9",
+      "7be1530d-4a6f-4c21-a0f7-19c8d2e5b643",
+      "92d8f4c6-0b3e-4e75-93ca-b4076e1fd258",
+      "b7450a19-dc82-4193-8e6b-2f9da35c0e71",
+      "d163be70-592a-4a8c-bf14-86e07b3dc9f5",
+      "e8fa2743-c60b-4f5d-9d20-c175f8a94be6",
+    ];
+    const jobs = (sessions: RunningSession[]) => {
+      const guests = createGuests();
+      guests.follow(sessions);
+      pass(guests, TRIP);
+      return ids.map((id) => guest(guests, id).job);
+    };
+    const first = jobs(ids.map((id, i) => session(id, "idle", i < 4 ? "/work/shop" : "/work/album")));
+    const reopened = ids.map((id, i) => ({ ...session(id, "busy", "/work/diary"), pid: 900 - i, name: `다시 연 세션 ${i}` }));
+
+    expect(jobs(reopened.reverse())).toEqual(first);
+    expect(new Set(first).size).toBeGreaterThan(1);
+  });
+
+  it("기다리는 세션은 화면 안에서 멈춘다", () => {
+    // 길을 한 바퀴 도는 동안의 여러 시점에 기다리기 시작한다
+    for (let walked = 0; walked < 36; walked += 3) {
+      const guests = createGuests();
+      guests.follow([session("s", "busy")]);
+      pass(guests, TRIP + walked);
+      guests.follow([session("s", "waiting")]);
+      pass(guests, TRIP);
+
+      const { act, at } = guest(guests, "s");
+      const { x, y } = toScreen(at.a, at.b);
+      expect({ walked, act, inView: x >= 0 && x <= VIEW.w && y >= 0 && y <= VIEW.h }).toEqual({ walked, act: "stand", inView: true });
+    }
   });
 });

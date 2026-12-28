@@ -894,4 +894,28 @@ mod tests {
         assert!(l[0].last_prompt.as_ref() == Some(&long), "the long line is read whole");
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// 앱이 문서 정리용으로 띄운 세션은 목록에 나오지 않는다
+    #[test]
+    fn a_session_the_app_started_in_its_own_scratch_folder_is_not_listed() {
+        use crate::claude_cli::{create_run_scratch_dir, ensure_refine_workdir, extraction_workdir};
+        let base = temp("scratch");
+        let run = create_run_scratch_dir().unwrap();
+        let scratch = [extraction_workdir(), ensure_refine_workdir().unwrap(), run.clone()];
+        for (pid, dir) in (101..).zip(&scratch) {
+            session_file(&base, pid, A, None);
+            // The CLI records the folder with its symlinks resolved (macOS's `/tmp` is one).
+            let path = base.join(format!("sessions/{pid}.json"));
+            let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            v["cwd"] = dir.canonicalize().unwrap().to_str().unwrap().into();
+            std::fs::write(path, v.to_string()).unwrap();
+        }
+        // An ordinary folder, though it is under the temp dir too.
+        session_file(&base, 104, B, None);
+
+        let listed = pids(&list(&base, |_, _| true));
+        let _ = std::fs::remove_dir_all(&run);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(listed, [104]);
+    }
 }
