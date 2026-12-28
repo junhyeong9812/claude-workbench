@@ -89,4 +89,47 @@ describe("주점의 펫", () => {
     for (let i = 0; i < 3; i += 1) read([session("s", "idle", later)], TRIP, look);
     expect([...returned]).toEqual(["done"]);
   });
+
+  it("화면을 열기 전에 끝난 서브에이전트는 펫으로 나오지 않는다", () => {
+    const { read } = openTavern();
+    const seen = new Set<string>();
+    const agents = [agent("old", "finished"), agent("now", "running")];
+    for (let i = 0; i < 2; i += 1) read([session("s", "busy", agents)], TRIP, ({ id }) => seen.add(id));
+    expect([...seen]).toEqual(["now"]);
+  });
+
+  it("멈춘 서브에이전트의 펫은 꾸러미 없이 사라진다", () => {
+    const { pets, read } = openTavern();
+    const agents = (state: Subagent["state"]) => [agent("cut", state), agent("other", "running")];
+    const ids = () => pets.list().map((p) => p.id).sort();
+    read([session("s", "busy", agents("running"))], TRIP);
+    expect(ids()).toEqual(["cut", "other"]);
+
+    const stages = new Set<Pet["stage"]>();
+    read([session("s", "busy", agents("stopped"))], TRIP, ({ id, stage }) => {
+      if (id === "cut") stages.add(stage);
+    });
+    expect(ids()).toEqual(["other"]);
+    // 꾸러미는 돌아올 때와 점검받을 때 들고 있다
+    expect([...stages]).not.toContain("back");
+    expect([...stages]).not.toContain("check");
+  });
+
+  it("끝난 뒤 다시 불린 서브에이전트의 펫은 다시 나간다", () => {
+    // 점검까지 마친 뒤와, 아직 돌아오는 길일 때
+    for (const rest of [TRIP, 1]) {
+      const { pets, read } = openTavern();
+      const as = (state: Subagent["state"]) => [session("s", "idle", [agent("again", state)])];
+      const stages = () => pets.list().map((p) => p.stage);
+      read(as("running"), TRIP);
+      read(as("finished"), rest);
+
+      read(as("running"), TRIP);
+      expect({ rest, stages: stages() }).toEqual({ rest, stages: ["work"] });
+      // 두 번째 결과도 가져온다
+      const seen = new Set<Pet["stage"]>();
+      read(as("finished"), TRIP, ({ stage }) => seen.add(stage));
+      expect([...seen]).toContain("check");
+    }
+  });
 });

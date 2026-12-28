@@ -44,6 +44,31 @@ pub struct RegisteredSession {
     pub repo: String,
     /// Connected through Remote Control (`bridgeSessionId` present).
     pub remote: bool,
+    /// The subagents started in it, at any depth.
+    pub subagents: Vec<Subagent>,
+}
+
+/// One subagent of a session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Subagent {
+    pub agent_id: String,
+    /// The subagent that called it. `None` when the session itself did.
+    pub parent_agent_id: Option<String>,
+    /// Its kind, verbatim (`general-purpose`·`explorer`·…).
+    pub agent_type: String,
+    /// The one-line description given with the call.
+    pub description: String,
+    pub state: SubagentState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentState {
+    Running,
+    /// Done with its work. It runs again when it is called again.
+    Finished,
+    /// Ended without finishing: interrupted, failed, or cut off with its session.
+    Stopped,
 }
 
 /// The fields we use of `<pid>.json`.
@@ -160,6 +185,7 @@ pub fn list_sessions(
                     .unwrap_or_else(|| s.cwd.clone()),
                 cwd: s.cwd,
                 remote: s.bridge_session_id.is_some(),
+                subagents: Vec::new(),
             }
         })
         .collect();
@@ -922,5 +948,124 @@ mod tests {
         let _ = std::fs::remove_dir_all(&run);
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(listed, [104]);
+    }
+
+    /// 08:`minute` UTC. [`session_file`]'s process started at 08:45:11.
+    fn at_eight(minute: u64) -> SystemTime {
+        UNIX_EPOCH + std::time::Duration::from_secs(1_798_444_800 + 60 * minute)
+    }
+
+    /// A line of a subagent's transcript, in the CLI's shape.
+    fn agent_line(kind: &str, block: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "type": kind, "isSidechain": true, "message": { "role": kind, "content": [block] },
+        })
+    }
+    fn calls_a_tool() -> serde_json::Value {
+        agent_line("assistant", serde_json::json!({ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} }))
+    }
+    fn interrupted(text: &str) -> serde_json::Value {
+        agent_line("user", serde_json::json!({ "type": "text", "text": text }))
+    }
+
+    /// Subagent `agent` of session A, called by `parent`. It last wrote at
+    /// 08:`minute` UTC, `lines` being the end of what it wrote. The CLI adds
+    /// `finished` to the meta file when the subagent is done.
+    fn agent(base: &Path, agent: &str, parent: Option<&str>, finished: bool, minute: u64, lines: &[serde_json::Value]) {
+        let dir = base.join(format!("projects/-started-here/{A}/subagents"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(base.join(format!("projects/-started-here/{A}.jsonl")), prompt("시킨 일")).unwrap();
+        let mut meta = serde_json::json!({
+            "agentType": "general-purpose", "description": "some work",
+            "toolUseId": format!("toolu_{agent}"), "spawnDepth": 1 + u32::from(parent.is_some()),
+        });
+        if let Some(p) = parent {
+            meta["parentAgentId"] = p.into();
+        }
+        if finished {
+            meta["finished"] = true.into();
+        }
+        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        for (ext, text) in [("jsonl", body), ("meta.json", meta.to_string())] {
+            let path = dir.join(format!("agent-{agent}.{ext}"));
+            std::fs::write(&path, text).unwrap();
+            File::options().write(true).open(path).unwrap().set_modified(at_eight(minute)).unwrap();
+        }
+    }
+
+    /// Every subagent of the only session, by id.
+    fn states(base: &Path) -> Vec<(String, SubagentState)> {
+        let l = list(base, |_, _| true);
+        assert_eq!(pids(&l), [101]);
+        let mut states: Vec<_> = l[0].subagents.iter().map(|a| (a.agent_id.clone(), a.state)).collect();
+        states.sort_by(|a, b| a.0.cmp(&b.0));
+        states
+    }
+    fn expected(states: &[(&str, SubagentState)]) -> Vec<(String, SubagentState)> {
+        states.iter().map(|(id, state)| (id.to_string(), *state)).collect()
+    }
+
+    /// 끝났다는 표시가 없는 서브에이전트는 끝난 것으로 나오지 않는다
+    #[test]
+    fn a_subagent_without_the_finished_mark_is_not_listed_as_finished() {
+        use SubagentState::{Finished, Running};
+        let base = temp("agent-finished");
+        session_file(&base, 101, A, None);
+        // Both wrote last long ago: a subagent is silent while its command runs.
+        agent(&base, "done", None, true, 50, &[calls_a_tool()]);
+        agent(&base, "works", None, false, 50, &[calls_a_tool()]);
+        // Called by a subagent, which is a subagent of the session all the same.
+        agent(&base, "works-below", Some("works"), false, 50, &[calls_a_tool()]);
+        assert_eq!(states(&base), expected(&[("done", Finished), ("works", Running), ("works-below", Running)]));
+
+        // Called again: the CLI writes the meta file anew, without the mark.
+        agent(&base, "done", None, false, 55, &[calls_a_tool(), calls_a_tool()]);
+        assert_eq!(states(&base), expected(&[("done", Running), ("works", Running), ("works-below", Running)]));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 세션이 다시 열리기 전에 끊긴 서브에이전트는 도는 것으로 나오지 않는다
+    #[test]
+    fn a_subagent_cut_off_before_the_session_was_reopened_is_not_listed_as_running() {
+        use SubagentState::{Finished, Running, Stopped};
+        let base = temp("agent-cut");
+        session_file(&base, 101, A, None);
+        // Cut off with the process before this one, it left no line saying so.
+        agent(&base, "cut", None, false, 40, &[calls_a_tool()]);
+        agent(&base, "done-before", None, true, 40, &[calls_a_tool()]);
+        agent(&base, "works", None, false, 50, &[calls_a_tool()]);
+
+        assert_eq!(states(&base), expected(&[("cut", Stopped), ("done-before", Finished), ("works", Running)]));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 중단된 서브에이전트는 도는 것으로 나오지 않는다
+    #[test]
+    fn an_interrupted_subagent_is_not_listed_as_running() {
+        use SubagentState::{Running, Stopped};
+        let base = temp("agent-interrupted");
+        session_file(&base, 101, A, None);
+        let stop = interrupted("[Request interrupted by user]");
+        agent(&base, "stopped", None, false, 50, &[calls_a_tool(), stop.clone()]);
+        let in_a_tool = interrupted("[Request interrupted by user for tool use]");
+        agent(&base, "stopped-in-a-tool", None, false, 50, &[calls_a_tool(), in_a_tool]);
+        // The usage limit ends a subagent too.
+        let mut limit = agent_line("assistant", serde_json::json!({ "type": "text", "text": "limit reached" }));
+        limit["isApiErrorMessage"] = true.into();
+        limit["error"] = "rate_limit".into();
+        agent(&base, "stopped-by-limit", None, false, 50, &[calls_a_tool(), limit]);
+        // Interrupted once, then called again.
+        agent(&base, "works-again", None, false, 50, &[stop, calls_a_tool()]);
+
+        assert_eq!(
+            states(&base),
+            expected(&[
+                ("stopped", Stopped),
+                ("stopped-by-limit", Stopped),
+                ("stopped-in-a-tool", Stopped),
+                ("works-again", Running),
+            ])
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
