@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { TimelineItem } from "../types";
 
 /** `claude_running_sessions` 백엔드 행 — 이 PC에서 도는 Claude 세션 하나. */
 export interface RunningSession {
@@ -35,8 +36,18 @@ export interface Subagent {
   /** `finished`만 일을 마친 것이다. `stopped`는 마치지 못하고 멈춘 것(중단·실패·끊긴 세션)이다. */
   state: "running" | "finished" | "stopped";
   /** 마지막으로 움직인 시각(epoch ms). */
-  active_at?: number;
+  active_at: number;
 }
+
+/** 서브에이전트 하나가 한 일(도구 호출과 생각)과 마지막 답. 답한 뒤에 더 할 일이 생겼거나 답 없이 멈췄으면 답이 null이다. */
+export interface SubagentRecord {
+  items: TimelineItem[];
+  last_answer: string | null;
+}
+
+/** 서브에이전트 하나의 기록을 읽는다. `project`는 세션이 시작된 디렉토리, `uuid`는 세션의 id다. */
+export const fetchSubagentRecord = (project: string, uuid: string, agentId: string): Promise<SubagentRecord> =>
+  invoke<SubagentRecord>("claude_subagent_items", { project, uuid, agentId });
 
 /** 이 PC에서 도는 Claude 세션 전부. 조회에 실패하면 reject한다 — 빈 목록은
  * "도는 세션이 없다"는 뜻이다. */

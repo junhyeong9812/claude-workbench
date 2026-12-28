@@ -81,6 +81,45 @@ pub(super) fn apply_blocks(
     (touched, (!answer.is_empty()).then_some(answer))
 }
 
+/// The tool a subagent hands its final report to its caller with. The report is the
+/// call's `message`, and the call is the end of the subagent's work.
+const HANDBACK: &str = "SubagentHandback";
+
+/// What was said last. A tool call takes it back: it was not the last.
+#[derive(Default)]
+pub(super) struct LastAnswer {
+    pub(super) text: Option<String>,
+    /// `text` was said, not handed back: what is said next is the rest of it.
+    said: bool,
+}
+
+impl LastAnswer {
+    /// Follow it through one assistant record. One answer may span several records.
+    pub(super) fn follow(&mut self, blocks: &[Value]) {
+        for block in blocks {
+            match serde_json::from_value(block.clone()) {
+                Ok(ContentBlock::Text { text }) if !text.trim().is_empty() => {
+                    match &mut self.text {
+                        Some(answer) if self.said => {
+                            answer.push('\n');
+                            answer.push_str(&text);
+                        }
+                        // Said after a report was handed back, it is the report again
+                        last => *last = Some(text),
+                    }
+                    self.said = true;
+                }
+                Ok(ContentBlock::ToolUse { name, input, .. }) => {
+                    let report = input.get("message").and_then(Value::as_str);
+                    self.text = report.filter(|_| name == HANDBACK).map(str::to_string);
+                    self.said = false;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Record an extended-thinking block as a completed `Think` timeline item. Its
 /// title is the first line; the full reasoning is in `content_text` (detail view).
 pub(super) fn open_thinking(timeline: &mut Timeline, session: &str, turn: u64, id: &str, thinking: &str) -> usize {

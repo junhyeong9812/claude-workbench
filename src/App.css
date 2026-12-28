@@ -6244,7 +6244,7 @@ body {
   height: 100%;
   image-rendering: pixelated;
 }
-/* 그림 대신 읽히는 세션 목록 — 낭독기에만 있고 화면에는 보이지 않는다 */
+/* 그림 대신 읽히는 세션 목록 — 화면에는 키보드로 들어왔을 때만 보인다 */
 .tavern-list {
   position: absolute;
   width: 1px;
@@ -6254,6 +6254,41 @@ body {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+.tavern-list button {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+.tavern-list:has(:focus-visible) {
+  left: 12px;
+  top: 12px;
+  box-sizing: border-box;
+  width: min(420px, calc(100% - 24px));
+  height: auto;
+  max-height: calc(100% - 24px);
+  padding: 6px;
+  overflow-y: auto;
+  clip-path: none;
+  list-style: none;
+  border-radius: 6px;
+  background: rgba(29, 24, 32, 0.95);
+  color: #f4ead8;
+}
+.tavern-list:has(:focus-visible) button {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  border-radius: 4px;
+}
+.tavern-list button:focus-visible {
+  outline: 2px solid #ffd27a;
+  outline-offset: -1px;
 }
 /* 이름표의 바탕은 앱의 테마를 따르지 않는다 — 언제나 그림 위에 놓인다 */
 .tavern-tags {
@@ -6568,6 +6603,139 @@ button.tavern-plate {
 }
 .tavern-look-foot .tavern-look-unsaved {
   color: var(--st-fail);
+}
+/* 의뢰 수첩 — 한 줄에 서브에이전트 하나 */
+.tavern-ledger {
+  width: min(520px, calc(100vw - 24px));
+}
+.tavern-ledger-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 10px;
+  color: var(--fg-dim);
+}
+.tavern-ledger-find input {
+  flex: 1;
+  min-width: 0;
+}
+.tavern-ledger-find select {
+  height: 26px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.tavern-ledger-find span {
+  min-width: 48px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tavern-ledger-notice:not(:empty) {
+  padding: 8px 14px;
+  color: var(--st-fail);
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border);
+}
+/* 읽던 줄은 HeldList가 붙잡는다 — 브라우저가 함께 옮기면 두 번 움직인다 */
+.tavern-ledger-list {
+  position: relative;
+  padding-top: 6px;
+  overflow-anchor: none;
+  border-top: 1px solid var(--border);
+}
+.tavern-ledger-list ul,
+.tavern-ledger-list ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tavern-ledger-row {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  align-items: center;
+  column-gap: 10px;
+  width: 100%;
+  padding: 3px 6px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-ledger-row canvas {
+  grid-row: span 2;
+}
+.tavern-ledger-row:hover {
+  background: var(--bg-hover);
+}
+.tavern-ledger-row[aria-expanded="true"] {
+  background: var(--sel-bg);
+}
+.tavern-ledger-row:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+.tavern-ledger-job {
+  align-self: end;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-job {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.tavern-ledger-notes {
+  display: flex;
+  gap: 10px;
+  align-self: start;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.tavern-ledger-notes time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.tavern-ledger-running {
+  color: var(--st-warn);
+}
+.tavern-ledger-finished {
+  color: var(--st-ok);
+}
+.tavern-ledger-stopped {
+  color: var(--st-fail);
+}
+.tavern-ledger-record {
+  margin: 2px 0 10px 16px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+.tavern-ledger-record h3 {
+  position: static;
+}
+.tavern-ledger-record p {
+  margin: 2px 0 6px;
+}
+.tavern-ledger-record .tavern-ledger-unread {
+  color: var(--st-fail);
+  overflow-wrap: anywhere;
+}
+.tavern-ledger-record .timeline-detail-text {
+  background: var(--bg);
+}
+.tavern-ledger-record .timeline-item {
+  padding: 2px 0;
+  cursor: default;
+}
+.tavern-ledger-record .timeline-item:hover {
+  background: none;
+}
+.tavern-ledger-record ol:focus {
+  outline: none;
 }
 .tavern-status {
   position: absolute;

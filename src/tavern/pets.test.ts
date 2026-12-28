@@ -21,6 +21,7 @@ const agent = (id: string, state: Subagent["state"], description = id): Subagent
   agent_type: "general-purpose",
   description,
   state,
+  active_at: 0,
 });
 
 /** 나갔다가 주인에게 걸어 돌아오기에 넉넉한 시간(초). */

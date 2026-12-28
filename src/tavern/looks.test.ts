@@ -31,7 +31,7 @@ const sessionsOf = (repo: string): RunningSession[] =>
     cwd: repo,
     repo,
     remote: false,
-    subagents: i ? [] : ROLES.map((role) => ({ ...ERRANDS[role], agent_id: `${repo} ${role}`, state: "running" as const })),
+    subagents: i ? [] : ROLES.map((role) => ({ ...ERRANDS[role], agent_id: `${repo} ${role}`, state: "running" as const, active_at: 0 })),
   }));
 
 /** 앱을 켜고 주점을 연다. 다시 부르면 앱을 껐다 켠 것이라, 이 PC에 저장된 것만 남는다. */

@@ -28,7 +28,7 @@ it("이름표에 마우스를 올리면 밑에 있는 이의 설명과 이은 �
     width.mockReturnValue(size);
     height.mockReturnValue(size);
     const repo = "/work/shop";
-    const agent = { agent_id: "a", agent_type: "explorer", description: "호출처 찾기", state: "running" as const };
+    const agent = { agent_id: "a", agent_type: "explorer", description: "호출처 찾기", state: "running" as const, active_at: 0 };
     const sessions = [{ pid: 1, session_id: "s", name: "하루", status: "idle", last_prompt: null, cwd: repo, repo, remote: false, subagents: [agent] }];
     const guests = createGuests();
     guests.catchUp(sessions, sessions);

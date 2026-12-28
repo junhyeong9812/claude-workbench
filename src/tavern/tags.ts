@@ -46,7 +46,7 @@ export function repoNames(repos: string[]): Map<string, string> {
 
 /** 여러 줄의 글을 한 줄로. 길면 화면이 끝을 줄인다. */
 const oneLine = (text: string | null) => (text ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
-const nameOf = (session: RunningSession) => oneLine(session.name) || "이름 없는 세션";
+export const nameOf = (session: RunningSession) => oneLine(session.name) || "이름 없는 세션";
 
 const NO_PROMPT = "아직 입력한 글이 없습니다";
 /** 마우스를 올린 이의 설명, 한 줄에 하나씩. */
@@ -63,7 +63,7 @@ function statesOf(session: RunningSession, mark: Guest["mark"]): string[] {
 }
 
 /** 펫이 맡은 일 한 줄. */
-const jobOf = (agent: Subagent) => oneLine(agent.description) || "맡은 일이 적혀 있지 않습니다";
+export const jobOf = (agent: Subagent) => oneLine(agent.description) || "맡은 일이 적혀 있지 않습니다";
 const STAGES: Record<Pet["stage"], string> = { out: "맡은 일을 하러 가는 중", work: "일하는 중", back: "결과를 가져오는 중", check: "점검받는 중", gone: "떠나는 중" };
 /** 주인의 설명과 낭독기의 목록에 적는 펫의 일의 수. */
 const JOBS_LISTED = 3;
@@ -161,8 +161,21 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
   const owners = new Map<string, Tag>();
   const tip = new Tag(layer, "tavern-tag tavern-tip");
   let tipOf = "";
+  type Shown = { id: string; g?: Guest; p?: Pet; box: Box };
+  /** 마지막 프레임에 화면에 있던 이들과 그 자리(CSS px). */
+  let shown: Shown[] = [];
+  /** 마지막 프레임의 테이블과 카운터 이름표의 자리. */
+  let pressable: Box[] = [];
+  /** 그 자리에 있는 이. 겹쳐 있으면 더 앞(아래)에 선 이. 이름표를 누를 자리에서는 밑에 누가 있어도 없는 것으로 친다. */
+  const whoIsAt = ({ x, y }: { x: number; y: number }) => {
+    const isIn = (b: Box, edge = 0) => x > b.x - edge && x < b.x + b.w + edge && y > b.y - edge && y < b.y + b.h + edge;
+    if (pressable.some((b) => isIn(b, PLATE_EDGE))) return null;
+    return shown.filter((s) => isIn(s.box)).reduce<Shown | null>((p, q) => (p && p.box.y + p.box.h > q.box.y + q.box.h ? p : q), null);
+  };
 
   return {
+    /** `layer` 안의 자리(CSS px)에 있는 모험가. 이름표나 펫이 그 앞에 있으면 없다. */
+    guestAt: (at: { x: number; y: number }): Guest | undefined => whoIsAt(at)?.g,
     /**
      * `mouse`는 `layer` 안의 자리(CSS px). 밖이면 null.
      * 마우스를 올린 이와 이을 짝을 돌려준다: 주인이면 그의 펫 모두, 펫이면 그 주인.
@@ -191,20 +204,14 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
         plate.move(box);
         labels.push(box);
       });
-
-      const isUnderMouse = (b: Box, edge = 0) => !!mouse && mouse.x > b.x - edge && mouse.x < b.x + b.w + edge && mouse.y > b.y - edge && mouse.y < b.y + b.h + edge;
-      // 이름표를 누를 자리에서는 밑에 있는 이의 설명을 띄우지 않는다
-      const onPlate = labels.some((b) => isUnderMouse(b, PLATE_EDGE));
+      pressable = [...labels];
 
       const sessions = new Map(guests.sessions().map((s) => [s.session_id, s]));
       const troop = pets.list().filter((p) => p.stage !== "gone" && sessions.has(p.owner));
-      type Shown = { id: string; g?: Guest; p?: Pet; box: Box };
-      const shown = [...list.map((g): Shown => ({ id: g.id, g, box: boxOf(g) })), ...troop.map((p): Shown => ({ id: p.id, p, box: petBoxOf(p) }))]
+      shown = [...list.map((g): Shown => ({ id: g.id, g, box: boxOf(g) })), ...troop.map((p): Shown => ({ id: p.id, p, box: petBoxOf(p) }))]
         .filter(({ box: b }) => b.x + b.w / 2 > 0 && b.x + b.w / 2 < VIEW.w && b.y + b.h * 0.7 < VIEW.h)
         .map((s) => ({ ...s, box: css(s.box) }));
-      // 겹쳐 있으면 더 앞(아래)에 선 이
-      const over = onPlate ? null : shown.filter((s) => isUnderMouse(s.box))
-        .reduce<Shown | null>((p, q) => (p && p.box.y + p.box.h > q.box.y + q.box.h ? p : q), null);
+      const over = mouse && whoIsAt(mouse);
       const tops = TOPS.map(css);
       const others = (id: string) => shown.filter((o) => o.id !== id).map((o) => o.box);
       const tagFor = (tags: Map<string, Tag>, id: string, className: string) => {

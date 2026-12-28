@@ -46,6 +46,10 @@ pub struct RegisteredSession {
     pub remote: bool,
     /// The subagents started in it, at any depth.
     pub subagents: Vec<Subagent>,
+    /// Why `subagents` could not be read. Without it, an empty list means that the
+    /// session started none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagents_error: Option<String>,
 }
 
 /// One subagent of a session.
@@ -57,6 +61,8 @@ pub struct Subagent {
     /// The one-line description given with the call.
     pub description: String,
     pub state: SubagentState,
+    /// When it last did something: its transcript's mtime, in epoch ms.
+    pub active_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -172,6 +178,10 @@ pub fn list_sessions(
         .into_iter()
         .map(|s| {
             let (work, subagents) = read_records(projects_root, &s, &mut reader);
+            let (subagents, subagents_error) = match subagents {
+                Ok(subagents) => (subagents, None),
+                Err(e) => (Vec::new(), Some(e.to_string())),
+            };
             RegisteredSession {
                 pid: s.pid,
                 session_id: s.session_id,
@@ -186,6 +196,7 @@ pub fn list_sessions(
                 cwd: s.cwd,
                 remote: s.bridge_session_id.is_some(),
                 subagents,
+                subagents_error,
             }
         })
         .collect();
@@ -254,31 +265,39 @@ struct Work {
 }
 
 /// The session's last prompt, the last edit by it or any of its subagents, and those
-/// subagents.
+/// subagents — an error when their folder, or the session's own, could not be read.
 ///
 /// 단순화: 바뀌지 않은 기록은 기억한 결과를 쓰고, 바뀐 기록은 끝에서부터 마지막
 /// 수정까지 다시 읽는다. 저장소의 파일을 고친 적이 없는 세션은 계속 커지는 기록을 부를
 /// 때마다 전부 읽는다 — 그 때문에 한 번 부르는 데 200ms를 넘으면 늘어난 부분만 읽는다.
-fn read_records(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> (Work, Vec<Subagent>) {
+fn read_records(
+    projects_root: &Path,
+    s: &SessionFile,
+    reader: &mut Reader,
+) -> (Work, io::Result<Vec<Subagent>>) {
+    let none = || (Work::default(), Ok(Vec::new()));
     if !crate::snapshot::is_safe_uuid(&s.session_id) {
-        return Default::default();
+        return none();
     }
     let main = match find_session_jsonl(projects_root, &s.session_id) {
         Ok(Some(main)) => main,
         // The transcript appears only after the first turn.
-        Ok(None) => return Default::default(),
+        Ok(None) => return none(),
         Err(e) => {
             eprintln!("session_registry: 기록을 찾지 못했습니다: {} ({e})", s.session_id);
-            return Default::default();
+            return (Work::default(), Err(e));
         }
     };
     let cwd = Path::new(&s.cwd);
     let mut work = reader.work(&main, true, cwd);
 
-    let agents = agent_transcripts(&main.with_extension("").join("subagents")).unwrap_or_else(|e| {
-        eprintln!("session_registry: 서브에이전트 기록을 찾지 못했습니다: {} ({e})", s.session_id);
-        Default::default()
-    });
+    let agents = match agent_transcripts(&main.with_extension("").join("subagents")) {
+        Ok(agents) => agents,
+        Err(e) => {
+            eprintln!("session_registry: 서브에이전트 기록을 찾지 못했습니다: {} ({e})", s.session_id);
+            return (work, Err(e));
+        }
+    };
     let mut agents: Vec<(i64, String, PathBuf)> =
         agents.into_iter().filter_map(|(id, path)| Some((modified_ms(&path)?, id, path))).collect();
     agents.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
@@ -301,6 +320,7 @@ fn read_records(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> (
                 agent_type: meta.agent_type,
                 description: meta.description,
                 state,
+                active_at: *modified,
             })
         })
         .collect();
@@ -315,7 +335,7 @@ fn read_records(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> (
             work.edit = edit;
         }
     }
-    (work, subagents)
+    (work, Ok(subagents))
 }
 
 /// The session file's `procStart` (`Mon Dec 28 08:45:11 2026`, UTC).
@@ -1155,6 +1175,49 @@ mod tests {
                 ("works-again", Running),
             ])
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 서브에이전트의 마지막으로 움직인 시각은 그 기록이 마지막으로 쓰인 시각이다
+    #[test]
+    fn a_subagent_was_last_active_when_its_transcript_was_last_written() {
+        let base = temp("agent-active");
+        session_file(&base, 101, A, None);
+        // The CLI writes the meta file at other times: when it is called and when it is done.
+        for (id, finished, minute) in [("done", true, 47), ("works", false, 50)] {
+            agent(&base, id, None, finished, minute, &[calls_a_tool()]);
+            let meta = base.join(format!("projects/-started-here/{A}/subagents/agent-{id}.meta.json"));
+            File::options().write(true).open(meta).unwrap().set_modified(at_eight(55)).unwrap();
+        }
+        let active = || {
+            let subagents = list(&base, |_, _| true).remove(0).subagents;
+            subagents.into_iter().map(|a| (a.agent_id, a.active_at)).collect::<HashMap<_, _>>()
+        };
+        let ms = |minute: i64| 1_798_444_800_000 + 60_000 * minute;
+        assert_eq!(active(), HashMap::from([("done".into(), ms(47)), ("works".into(), ms(50))]));
+
+        agent(&base, "works", None, false, 52, &[calls_a_tool(), calls_a_tool()]);
+        assert_eq!(active()["works"], ms(52));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 서브에이전트 폴더를 읽지 못한 세션은 그렇다고 알린다
+    #[test]
+    fn a_session_whose_subagent_folder_cannot_be_read_says_so() {
+        let base = temp("agent-unreadable");
+        let main = |id: &str| base.join(format!("projects/-started-here/{id}.jsonl"));
+        std::fs::create_dir_all(main(A).parent().unwrap()).unwrap();
+        for (pid, id) in [(101, A), (102, B)] {
+            session_file(&base, pid, id, None);
+            std::fs::write(main(id), prompt("시킨 일")).unwrap();
+        }
+        // Not a folder, so it cannot be listed. B has none: it started no subagent.
+        std::fs::create_dir(main(A).with_extension("")).unwrap();
+        std::fs::write(main(A).with_extension("").join("subagents"), "").unwrap();
+
+        let l = list(&base, |_, _| true);
+        assert_eq!(l.iter().map(|s| (s.pid, s.subagents_error.is_some())).collect::<Vec<_>>(), [(101, true), (102, false)]);
+        assert_eq!(l[0].last_prompt.as_deref(), Some("시킨 일"), "the rest of the session is still read");
         let _ = std::fs::remove_dir_all(&base);
     }
 

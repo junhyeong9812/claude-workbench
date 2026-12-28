@@ -140,6 +140,11 @@ impl SessionTail {
         self.mapper.answers()
     }
 
+    /// The last answer, if nothing was asked or done after it (delegated to the mapper).
+    pub fn last_answer(&self) -> Option<&str> {
+        self.mapper.last_answer()
+    }
+
     /// turn → YYYY-MM-DD.
     pub fn dates(&self) -> &BTreeMap<u64, String> {
         self.mapper.dates()

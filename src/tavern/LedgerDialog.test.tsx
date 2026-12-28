@@ -175,4 +175,119 @@ describe("의뢰 수첩", () => {
     await act(async () => fail({ message: "Subagent transcript not found" }));
     expect(told()).toBe(true);
   });
+
+  /** 서브에이전트 하나의 기록. `titles`는 한 일이다. */
+  const record = (titles: string[], last_answer: string | null) => ({
+    last_answer,
+    items: titles.map((title, i) => ({
+      turn: 1, session_id: "s", tool_call_id: `t${i}`, seq: i, kind: "execute", title, locations: [], project_label: null,
+      diffs: [], content_text: null, raw_input: null, agent_status: "completed", write_status: "none", revision: 1,
+    })),
+  });
+  const page = () => document.body.textContent!;
+  const press = (job: string) => act(async () => rows().find((r) => r.job === job)!.el.click());
+
+  it("줄을 누르면 그 서브에이전트가 한 일과 마지막 답이 나온다", async () => {
+    const work = (state: Subagent["state"], ago: number) => show([session("s", [agent("a", "화면 구현", state, ago), agent("b", "호출처 찾기", "finished", 5)])]);
+    work("running", 1);
+    invoke.mockResolvedValue(record(["cargo test"], "이제 고치겠습니다"));
+    await press("화면 구현");
+    expect(invoke).toHaveBeenLastCalledWith("claude_subagent_items", { project: "/work/shop", uuid: "s", agentId: "a" });
+    expect(page()).toContain("cargo test");
+    // 하는 중에 남긴 글은 마지막 답이 아니다
+    expect(page()).not.toContain("이제 고치겠습니다");
+    expect(page()).toMatch(/마지막 답이 없습니다/);
+
+    // 펼쳐 둔 사이에 끝나면 새로 읽는다. 답은 글자로만 넣는다
+    invoke.mockResolvedValue(record(["cargo test", "git diff"], "고쳤습니다 <b>굵게</b>"));
+    await act(async () => work("finished", 0));
+    expect(page()).toContain("git diff");
+    expect(page()).toContain("고쳤습니다 <b>굵게</b>");
+
+    // 새로 읽지 못해도 앞에 읽은 것은 남는다
+    invoke.mockRejectedValue("Permission denied");
+    await act(async () => work("finished", -1));
+    expect(page()).toMatch(/읽지 못했습니다/);
+    expect(page()).toContain("고쳤습니다");
+  });
+
+  it("줄마다 역할과 마지막으로 움직인 시각이 나온다", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOON });
+    show([session("s", [{ ...agent("a", "호출처 찾기", "finished", 1), agent_type: "explorer" }, agent("b", "2차 리뷰", "finished", 2), agent("c", "화면 구현", "stopped", 24 * 60)])]);
+    const at = (ago: number) => [new Date(NOON - ago * MINUTE)].map((d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`)[0];
+    const texts = rows().map((r) => r.el.textContent!);
+    vi.useRealTimers();
+    expect(texts[0]).toContain(`탐색 ${at(1)}`);
+    expect(texts[1]).toContain(`리뷰와 검증 ${at(2)}`);
+    // 오늘이 아니면 날짜도 적는다
+    expect(texts[2]).toContain(`구현과 그 밖 ${new Date(NOON - 24 * 60 * MINUTE).getMonth() + 1}월 ${new Date(NOON - 24 * 60 * MINUTE).getDate()}일 ${at(24 * 60)}`);
+  });
+
+  it("세션이 끝나면 마지막으로 읽은 목록을 남기고 끝났다고 알린다", () => {
+    show([session("s", [agent("a", "화면 구현", "running")]), session("other", [])], "s");
+    expect(page()).not.toContain("세션이 끝났습니다");
+    show([session("other", [])], "s");
+    expect(listed()).toEqual(["화면 구현"]);
+    expect(page()).toContain("세션이 끝났습니다");
+  });
+
+  it("역할과 상태로 거르고, 펼친 줄은 읽는 사이에 상태가 바뀌어도 남는다", async () => {
+    const choose = (label: string, value: string) =>
+      act(() => {
+        const select = document.querySelector<HTMLSelectElement>(`select[aria-label=${label}]`)!;
+        select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    const work = (state: Subagent["state"]) =>
+      show([session("s", [agent("a", "화면 구현", state), agent("b", "2차 리뷰", "running", 1), agent("c", "1차 리뷰", "finished", 2), agent("d", "서버 구현", "running", 3)])]);
+    work("running");
+    choose("상태", "running");
+    expect(listed()).toEqual(["화면 구현", "2차 리뷰", "서버 구현"]);
+    choose("역할", "build");
+    expect(listed()).toEqual(["화면 구현", "서버 구현"]);
+    await press("화면 구현");
+    work("finished");
+    expect(listed()).toEqual(["서버 구현", "화면 구현"]);
+    choose("역할", "");
+    expect(listed()).toEqual(["2차 리뷰", "서버 구현"]);
+  });
+
+  it("낱말이 모두 든 일을 찾고, 아직 치는 중인 글자로도 찾는다", () => {
+    show([session("s", [agent("a", "주문 화면 구현", "finished"), agent("b", "화면 점검", "finished", 1), agent("c", "주문 조사", "finished", 2)])]);
+    const find = (text: string) => {
+      const box = document.querySelector("input")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      return listed();
+    };
+    expect(find("구현 주문")).toEqual(["주문 화면 구현"]);
+    // "화면"을 치는 동안의 글자
+    for (const text of ["화", "홤", "화며", "화면"]) expect(find(text)).toEqual(["주문 화면 구현", "화면 점검"]);
+    expect(find("없는 일")).toEqual([]);
+  });
+
+  it("보던 줄은 위에 새 줄이 생겨도 목록에서 밀려나지 않는다", () => {
+    const letters = (i: number) => [676, 26, 1].map((n) => String.fromCharCode(97 + (Math.floor(i / n) % 26))).join("");
+    const old = Array.from({ length: 300 }, (_, i) => agent(`o${i}`, `옛 일 ${letters(i)}`, "finished", 10 + i));
+    show([session("s", old)]);
+    const before = listed();
+    show([session("s", [...Array.from({ length: 5 }, (_, i) => agent(`n${i}`, `새 일 ${letters(i)}`, "running")), ...old])]);
+    expect(listed().slice(5)).toEqual(before);
+  });
+
+  it("앱의 단축키는 새지 않고, 닫으면 연 곳으로 초점이 간다", () => {
+    const heard = vi.fn();
+    window.addEventListener("keydown", heard);
+    const back = document.body.appendChild(document.createElement("button"));
+    act(() => root.render(<LedgerDialog sessions={[session("s", [])]} owner="s" failed={null} onClose={() => root.render(null)} from={back} />));
+    for (const el of [document.body, document.querySelector("dialog")!, document.querySelector("dialog button")!]) el.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+    expect(heard).not.toHaveBeenCalled();
+    act(() => document.querySelector<HTMLElement>("dialog button")!.click());
+    expect(document.activeElement).toBe(back);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    window.removeEventListener("keydown", heard);
+  });
 });

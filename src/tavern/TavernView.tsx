@@ -4,6 +4,7 @@ import { errText } from "../utils/error";
 import { drawGuest, drawPet, drawThread } from "./cast/stage";
 import { createGuests } from "./guests";
 import type { SeatCount } from "./layout";
+import { LedgerDialog } from "./LedgerDialog";
 import { LookDialog } from "./LookDialog";
 import { checkedBy, createPets } from "./pets";
 import { counterProjects, createTags, linesOf, type Plate } from "./tags";
@@ -25,6 +26,8 @@ export function TavernView() {
   const [sessions, setSessions] = useState<RunningSession[]>([]);
   /** 겉모습을 고르려고 누른 이름표. */
   const [chosen, setChosen] = useState<Plate | null>(null);
+  /** 의뢰 수첩을 연 모험가. 그림을 눌렀으면 초점이 돌아갈 요소가 없다. */
+  const [ledger, setLedger] = useState<{ owner: string; pressedX: number; from: HTMLElement | null } | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -48,6 +51,17 @@ export function TavernView() {
     const point = (e: PointerEvent) => {
       const box = host.getBoundingClientRect();
       mouse = e.type === "pointerleave" ? null : { x: e.clientX - box.left, y: e.clientY - box.top };
+    };
+    /** 그 자리에 있는, 수첩을 열 수 있는 모험가. 세션이 끝나 떠나는 이는 열 수 없다. */
+    const openableAt = (at: { x: number; y: number }) => {
+      const g = tags.guestAt(at);
+      return g && guests.sessions().some((s) => s.session_id === g.id) ? g : undefined;
+    };
+    const press = (e: MouseEvent) => {
+      if (e.target !== canvas) return; // 이름표를 누른 것이다
+      const box = host.getBoundingClientRect();
+      const g = openableAt({ x: e.clientX - box.left, y: e.clientY - box.top });
+      if (g) setLedger({ owner: g.id, pressedX: e.clientX, from: null });
     };
 
     /** 이번에 연 뒤로 한 번이라도 읽었다. 그전의 모습은 옛것이라 그리지 않는다. */
@@ -81,6 +95,7 @@ export function TavernView() {
           for (const g of guests.list()) drawGuest(batch, fx, g, time, calm.matches, checkedBy(g, troop));
           for (const p of troop) drawPet(batch, fx, p, time, calm.matches);
           for (const { g, p } of tags.follow(guests, pets, frame, mouse)) drawThread(batch, g, p, time, calm.matches);
+          canvas.style.cursor = mouse && openableAt(mouse) ? "pointer" : "";
         },
       });
     } catch (e) {
@@ -114,11 +129,13 @@ export function TavernView() {
     });
     host.addEventListener("pointermove", point);
     host.addEventListener("pointerleave", point);
+    host.addEventListener("click", press);
 
     return () => {
       watch.stop();
       host.removeEventListener("pointermove", point);
       host.removeEventListener("pointerleave", point);
+      host.removeEventListener("click", press);
       tavern.dispose();
       leave();
     };
@@ -131,9 +148,14 @@ export function TavernView() {
     <div className="tavern-view" tabIndex={-1}>
       <div className="tavern-stage" ref={hostRef} />
       {sessions.length > 0 && (
-        <ul className="tavern-list" aria-label="지금 도는 Claude 세션">
+        <ul className="tavern-list" aria-label="지금 도는 Claude 세션 — 누르면 의뢰 수첩이 열립니다">
           {linesOf(sessions).map((line, i) => (
-            <li key={sessions[i].session_id}>{line}</li>
+            <li key={sessions[i].session_id}>
+              {/* 맥의 웹뷰는 설정에 따라 단추에 Tab이 서지 않아, 서는 자리라고 적어 둔다 */}
+              <button tabIndex={0} aria-haspopup="dialog" onClick={(e) => setLedger({ owner: sessions[i].session_id, pressedX: 0, from: e.currentTarget })}>
+                {line}
+              </button>
+            </li>
           ))}
         </ul>
       )}
@@ -141,6 +163,17 @@ export function TavernView() {
         <div className={`tavern-status${reading.state === "failed" ? " tavern-status-failed" : ""}`} role="status">
           {note}
         </div>
+      )}
+      {ledger && (
+        <LedgerDialog
+          sessions={sessions}
+          owner={ledger.owner}
+          failed={reading.state === "failed" ? reading.why : null}
+          onClose={() => setLedger(null)}
+          cloak={guests.list().find((g) => g.id === ledger.owner)?.cloak}
+          pressedX={ledger.pressedX}
+          from={ledger.from}
+        />
       )}
       {chosen && <LookDialog plate={chosen.shared ? { ...chosen, projects: counterProjects(guests) } : chosen} onClose={() => setChosen(null)} />}
     </div>
