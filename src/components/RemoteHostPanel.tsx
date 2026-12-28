@@ -1493,6 +1493,8 @@ function RemoteTerminalView({
       fontFamily: "monospace",
       fontSize: st.fontSize,
       theme: xtermTheme(st.theme, st.termColors),
+      // Mac: 마우스를 쓰는 프로그램 위에서도 Option+드래그로 글자를 선택한다.
+      macOptionClickForcesSelection: true,
     });
     termRef.current = term;
     const fit = new FitAddon();

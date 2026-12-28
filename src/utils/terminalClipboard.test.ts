@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Terminal } from "@xterm/xterm";
-import { attachOsc52, attachPaste } from "./terminalClipboard";
+import { attachOsc52, attachPaste, writeSystemClipboard } from "./terminalClipboard";
 
 let term: Terminal;
 /** 세션으로 간 글 전부 — `send`와 xterm `onData`를 온 차례대로. */
@@ -132,5 +132,37 @@ describe("OSC 52", () => {
       { timeout: 200, interval: 10 },
     );
     expect(clipboard).toEqual([]);
+  });
+
+  it("거는 것보다 먼저 쓴 출력의 OSC 52는 무시된다", async () => {
+    // 기다리지 않는다 — 재생한 출력은 처리기를 거는 순간 아직 해석되지 않았을 수 있다.
+    void printOsc52(`c;${base64Utf8("지난 복사 old")}`);
+    attachOsc52(term, { allowWrite: true, writeClipboard });
+
+    await printOsc52(`c;${base64Utf8("새 복사 new")}`);
+
+    expect(clipboard).toEqual(["새 복사 new"]);
+  });
+
+  it("UTF-8이 아닌 OSC 52는 무시된다", async () => {
+    attachOsc52(term, { allowWrite: true, writeClipboard });
+
+    await printOsc52(`c;${btoa("\xff\xfe")}`);
+
+    expect(clipboard).toEqual([]);
+  });
+
+  it("클립보드에 쓰지 못하면 던지지 않고 경고를 남긴다", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const denied = new Error("NotAllowedError");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(denied) },
+    });
+
+    await writeSystemClipboard("복사한 글");
+
+    expect(warn).toHaveBeenCalledWith(expect.any(String), denied);
+    warn.mockRestore();
   });
 });
