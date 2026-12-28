@@ -11,7 +11,7 @@ import { INK } from "./inks";
 import { drawPet as petPicture, PET_STRIDE, PET_TALL, type PetPose } from "./pet";
 
 const shelf = new Map<string, Picture>();
-function pictureOf(g: Guest, pose: Pose): Picture {
+export function pictureOf(g: Pick<Guest, "job" | "cloak" | "hair" | "facing">, pose: Pose): Picture {
   const key = [g.job, g.cloak, g.hair, g.facing, pose.act, pose.step, pose.mug, pose.armed].join();
   let picture = shelf.get(key);
   if (!picture) {
@@ -128,7 +128,7 @@ export function boxOf(g: Guest): Box {
 }
 
 /** 역할마다 일하는 모습. */
-const WORK: Record<Pet["role"], Omit<PetPose, "step">> = { scout: { act: "sniff" }, review: { act: "inspect" }, build: { act: "stand", cargo: "planks" } };
+export const WORK: Record<Pet["role"], Omit<PetPose, "step">> = { scout: { act: "sniff" }, review: { act: "inspect" }, build: { act: "stand", cargo: "planks" } };
 /** `calm`이면 걸음만 남기고 제자리에서는 움직이지 않는다. */
 function petPose(p: Pet, time: number, calm: boolean): PetPose {
   const cargo = p.stage === "out" ? "scroll" : p.stage === "work" ? undefined : "parcel";
@@ -138,7 +138,7 @@ function petPose(p: Pet, time: number, calm: boolean): PetPose {
   const step = calm ? 0 : Math.floor(time * 2 + Math.abs(p.at.b) * 0.7) % 4;
   return p.stage === "work" ? { ...WORK[p.role], step } : { act: "stand", step, cargo };
 }
-function pictureOfPet({ species, cloak, facing }: Pet, pose: PetPose): Picture {
+export function pictureOfPet({ species, cloak, facing }: Pick<Pet, "species" | "cloak" | "facing">, pose: PetPose): Picture {
   const key = [species, cloak, facing, pose.act, pose.step, pose.cargo].join();
   let picture = shelf.get(key);
   if (!picture) shelf.set(key, (picture = petPicture(species, cloak, facing, pose)));

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunningSession, Subagent } from "../state/runningSessions";
 import { type Job, JOBS } from "./cast/adventurer";
 import type { Species } from "./cast/pet";
@@ -37,7 +37,7 @@ const sessionsOf = (repo: string): RunningSession[] =>
 /** 앱을 켜고 주점을 연다. 다시 부르면 앱을 껐다 켠 것이라, 이 PC에 저장된 것만 남는다. */
 async function startApp() {
   vi.resetModules();
-  const { chooseLook, lookOf } = await import("./looks");
+  const { chooseLook, lookOf, unsavedWhy } = await import("./looks");
   const { createGuests } = await import("./guests");
   const { createPets } = await import("./pets");
   const guests = createGuests();
@@ -50,6 +50,7 @@ async function startApp() {
   return {
     chooseLook,
     lookOf,
+    unsavedWhy,
     /** 지금 화면에 선 모험가의 직업과 펫의 동물. 세션 목록을 새로 읽지 않으므로, 고른 것이 이미 나온 이들에게 바로 보여야 한다. */
     seen: (repo: string) => ({ jobs: jobs(repo), animals: animals(repo) }),
   };
@@ -64,6 +65,35 @@ function broken(value: unknown, odd: unknown): unknown[] {
   );
   return [odd, ...inside];
 }
+
+describe("겉모습을 저장하기", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.restoreAllMocks());
+
+  it("다른 창에서 고른 것을 지우지 않고, 알게 되면 바로 보여 준다", async () => {
+    const [here, there] = [await startApp(), await startApp()];
+    here.chooseLook(SHOP, { job: "knight" });
+    there.chooseLook(DIARY, { job: "bard" });
+    window.dispatchEvent(new StorageEvent("storage", { key: localStorage.key(0) }));
+    expect([here.lookOf(DIARY), there.lookOf(SHOP)]).toEqual([{ job: "bard" }, { job: "knight" }]);
+    expect((await startApp()).lookOf(SHOP)).toEqual({ job: "knight" });
+  });
+
+  it("저장하지 못하면 고른 것을 화면에 남기고 까닭을 알리며, 다음에 고를 때 함께 저장한다", async () => {
+    const { chooseLook, lookOf, unsavedWhy } = await startApp();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("자리가 없음");
+    });
+    chooseLook(SHOP, { job: "knight" });
+    window.dispatchEvent(new StorageEvent("storage", { key: null }));
+    expect([lookOf(SHOP), unsavedWhy(SHOP), unsavedWhy(DIARY)]).toEqual([{ job: "knight" }, "자리가 없음", null]);
+
+    full.mockRestore();
+    chooseLook(DIARY, { job: "bard" });
+    expect(unsavedWhy(SHOP)).toBeNull();
+    expect((await startApp()).lookOf(SHOP)).toEqual({ job: "knight" });
+  });
+});
 
 describe("겉모습 고르기", () => {
   beforeEach(() => localStorage.clear());

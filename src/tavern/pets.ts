@@ -5,6 +5,7 @@ import { type Floor, floorWith, spotOf, type Way, wayTo } from "./cast/walker";
 import { type Cloak, TABLE_CLOAKS } from "./colors";
 import type { Guest, Guests } from "./guests";
 import { CELL, isPetLane, LANES, PET_AFAR, PET_SPOTS, PET_WAITS, type SeatCount, type Spot, STOOLS, TABLES, toScreen } from "./layout";
+import { lookOf } from "./looks";
 import { type Role, roleOf, speciesOf } from "./roles";
 
 /** 주점의 펫 하나 — 서브에이전트 하나. */
@@ -107,8 +108,9 @@ export function createPets(guests: Pick<Guests, "list" | "sessions" | "tables">)
   const all = () => [...pets.values()];
   const look = () => (around = new Map(guests.list().map((g) => [g.id, g])));
   const ownerOf = (p: Walker) => around.get(p.owner);
+  const repoOf = (owner: string) => guests.sessions().find((s) => s.session_id === owner)?.repo;
   const placeOf = (owner: string) => {
-    const repo = guests.sessions().find((s) => s.session_id === owner)?.repo;
+    const repo = repoOf(owner);
     return guests.tables().findIndex((t) => t?.repo === repo);
   };
 
@@ -349,6 +351,6 @@ export function createPets(guests: Pick<Guests, "list" | "sessions" | "tables">)
         } else if (p.since >= PUFF) pets.delete(p.id);
       }
     },
-    list: () => all().map(({ id, owner, agent, at, stage, since, facing, walking, step, role, cloak }) => ({ id, owner, agent, at, stage, since, facing, walking, step, role, species: speciesOf(role), cloak })),
+    list: () => all().map(({ id, owner, agent, at, stage, since, facing, walking, step, role, cloak }) => ({ id, owner, agent, at, stage, since, facing, walking, step, role, species: lookOf(repoOf(owner) ?? "")[role] ?? speciesOf(role), cloak })),
   };
 }

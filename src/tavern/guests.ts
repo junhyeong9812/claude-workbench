@@ -4,6 +4,7 @@ import { HAIRS } from "./cast/inks";
 import { besideSeat, type Floor, floorWith, steps, wayThrough, wayTo } from "./cast/walker";
 import { type Cloak, TABLE_CLOAKS } from "./colors";
 import { CELL, DOOR, LANES, ROAD_END, ROAD_TURN, ROOM, type Seat, type SeatCount, type Spot, STOOLS, TABLES, tableSet } from "./layout";
+import { lookOf } from "./looks";
 
 /** 주점의 모험가 하나 — Claude 세션 하나. */
 export interface Guest {
@@ -22,6 +23,7 @@ export interface Guest {
   step: number;
   /** 머리 위 표시. `!`는 입력을 기다린다, `?`는 상태를 모른다. */
   mark?: "!" | "?";
+  /** 프로젝트에서 고른 캐릭터. 고르지 않았으면 세션마다 정해진다. */
   job: Job;
   /** 머리색 — cast/inks.ts의 HAIRS의 차례. */
   hair: number;
@@ -384,7 +386,7 @@ export function createGuests(): Guests {
       })).map(({ w }) => w));
       for (const w of [...walkers.values()]) if (!w.out) advance(w, slow.has(w) ? dt * 0.75 : dt);
     },
-    list: () => [...walkers.values()].filter((w) => !w.out).map(({ id, session, at, lift, facing, act, step, mark, job, hair, cloak }) => ({ id, session, at, lift, facing, act, step, mark, job, hair, cloak })),
+    list: () => [...walkers.values()].filter((w) => !w.out).map(({ id, session, at, lift, facing, act, step, mark, job, hair, cloak }) => ({ id, session, at, lift, facing, act, step, mark, job: lookOf(session.repo).job ?? job, hair, cloak })),
     sessions: () => present().map((w) => w.session),
     tables: () => tables.map((t, place) => t && { ...t, extra: Math.max(0, present().filter((w) => w.place === place).length - t.seats) }),
     counter() {

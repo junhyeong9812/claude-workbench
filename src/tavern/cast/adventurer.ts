@@ -4,9 +4,9 @@ import { CLOAKS, type Cloak } from "../colors";
 import { Dots, type Fill, type Paint, type Picture } from "./dots";
 import { HAIRS } from "./inks";
 
-/** 마법사, 기사, 궁수, 드워프, 음유시인, 성직자. */
 export type Job = "mage" | "knight" | "archer" | "dwarf" | "bard" | "cleric";
 export const JOBS: Job[] = ["mage", "knight", "archer", "dwarf", "bard", "cleric"];
+export const JOB_NAMES: Record<Job, string> = { mage: "마법사", knight: "기사", archer: "궁수", dwarf: "드워프", bard: "음유시인", cleric: "성직자" };
 
 /** 보는 쪽: 칸의 a가 느는 쪽(앞 오른쪽), b가 느는 쪽(앞 왼쪽), a가 주는 쪽(뒤 왼쪽), b가 주는 쪽(뒤 오른쪽). */
 export type Facing = "a+" | "b+" | "a-" | "b-";

@@ -6290,6 +6290,25 @@ body {
   font-weight: 600;
   line-height: 17px;
 }
+/* 테이블과 카운터의 이름표만 누를 수 있다. 바깥 4px까지 눌린다 */
+button.tavern-plate {
+  font-family: inherit;
+  text-align: center;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.tavern-plate::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.tavern-plate:hover {
+  background: rgba(74, 56, 78, 0.95);
+}
+.tavern-plate:focus-visible {
+  outline: 2px solid #ffd27a;
+  outline-offset: 1px;
+}
 /* 펫의 주인 이름 — 여럿이 늘어서도 읽히게 짧게 자른다. 전체 이름은 마우스를 올리면 나온다 */
 .tavern-owner {
   max-width: 84px;
@@ -6318,6 +6337,228 @@ body {
 .tavern-tip > div:nth-child(n + 3) {
   color: #d3c6b2;
   font-size: 12px;
+}
+/* 겉모습 고르는 창 — 누른 테이블의 반대쪽에 서서, 고른 것이 주점에 나타나는 것이 보인다 */
+.tavern-look {
+  position: fixed;
+  inset: 12px auto;
+  width: 432px;
+  height: min(680px, calc(100vh - 24px));
+  max-height: none;
+  margin: auto 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+.tavern-look[open] {
+  display: flex;
+  flex-direction: column;
+}
+.tavern-look::backdrop {
+  background: rgba(0, 0, 0, 0.15);
+}
+.tavern-look-left {
+  left: 12px;
+}
+.tavern-look-right {
+  right: 12px;
+}
+.tavern-look-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.tavern-look-head i {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+.tavern-look-head h2 {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 13px;
+}
+.tavern-look-project {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-dim);
+}
+select.tavern-look-project {
+  height: 26px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.tavern-look-slots {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  padding: 0 14px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.tavern-look-slots button,
+.tavern-look-choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 3px 0;
+  overflow: hidden;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-look-slots button:hover,
+.tavern-look-choice:hover {
+  background: var(--bg-hover);
+}
+.tavern-look-slots button[aria-selected="true"],
+.tavern-look-on,
+.tavern-look-on:hover {
+  background: var(--sel-bg);
+  border-color: var(--accent-bright);
+  box-shadow: inset 0 0 0 1px var(--accent-bright);
+}
+.tavern-look-slots button:focus-visible,
+.tavern-look-choice:has(:focus-visible) {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+}
+/* 그림의 바탕은 테마를 따르지 않는 주점 바닥의 색이다 — 검은 동물과 흰 동물이 모두 보인다 */
+.tavern-look canvas {
+  margin: 2px 0;
+  border-radius: 4px;
+  background: #6b5145;
+  image-rendering: pixelated;
+}
+/* 자동: 여러 직업을 작게 */
+.tavern-look-auto {
+  display: grid;
+  grid-template-columns: repeat(2, 40px);
+  margin: 2px 0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.tavern-look .tavern-look-auto canvas {
+  margin: 0;
+  border-radius: 0;
+}
+.tavern-look small {
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.tavern-look-choice small {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  margin: 0;
+  line-height: 14px;
+  color: #f4ead8;
+  background: rgba(20, 15, 22, 0.86);
+}
+.tavern-look-choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.tavern-look-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tavern-look-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 0;
+  color: var(--fg-dim);
+}
+.tavern-look-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 8px;
+}
+.tavern-look-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px 10px;
+  scroll-padding: 28px 0 8px;
+}
+.tavern-look-groups + .tavern-look-list {
+  border-top: 1px solid var(--border);
+}
+/* 묶음의 이름은 위에 붙어 있어서, 묶음으로 갈 때는 이름의 자리를 비우지 않는다 */
+.tavern-look-list section {
+  scroll-margin-top: -28px;
+}
+.tavern-look-list p {
+  margin: 8px 0;
+  color: var(--fg-dim);
+  word-break: keep-all;
+}
+.tavern-look-list h3 {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  margin: 0;
+  padding: 6px 0;
+  font-size: 12px;
+  background: var(--bg-alt);
+}
+.tavern-look-jobs,
+.tavern-look-pets {
+  display: grid;
+  gap: 6px;
+}
+.tavern-look-jobs {
+  grid-template-columns: repeat(4, 1fr);
+}
+.tavern-look-pets {
+  grid-template-columns: repeat(5, 1fr);
+}
+.tavern-look-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.tavern-look-foot span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tavern-look-foot .tavern-look-unsaved {
+  color: var(--st-fail);
 }
 .tavern-status {
   position: absolute;

@@ -11,6 +11,14 @@ export { type Cargo, PET_STRIDE, type PetPose } from "./petparts";
 const ANIMALS = { fox, penguin, dragon } satisfies Record<string, Animal>;
 export type Species = keyof typeof ANIMALS;
 export const SPECIES = Object.keys(ANIMALS) as Species[];
+/** 고르는 창에 보이는 이름. */
+export const PET_NAMES: Record<Species, string> = { fox: "여우", penguin: "펭귄", dragon: "아기 용" };
+/** 고르는 창에 보이는 묶음과 차례. */
+export const PET_GROUPS: { name: string; species: Species[] }[] = [
+  { name: "숲과 농장", species: ["fox"] },
+  { name: "새와 바다", species: ["penguin"] },
+  { name: "파충류와 벌레, 상상의 동물", species: ["dragon"] },
+];
 export const PET_TALL = Object.fromEntries(SPECIES.map((s) => [s, ANIMALS[s].tall])) as Record<Species, number>;
 
 export function drawPet(species: Species, cloak: Cloak, facing: Facing, pose: PetPose): Picture {

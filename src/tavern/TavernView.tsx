@@ -4,8 +4,9 @@ import { errText } from "../utils/error";
 import { drawGuest, drawPet, drawThread } from "./cast/stage";
 import { createGuests } from "./guests";
 import type { SeatCount } from "./layout";
+import { LookDialog } from "./LookDialog";
 import { checkedBy, createPets } from "./pets";
-import { createTags, linesOf } from "./tags";
+import { createTags, linesOf, type Plate } from "./tags";
 import { startTavern, type Tavern } from "./tavern";
 
 /** 화면을 떠났다 돌아와도 프로젝트의 테이블과 색이 그대로이도록 앱이 켜져 있는 동안 기억한다. */
@@ -22,12 +23,16 @@ export function TavernView() {
   const [error, setError] = useState<string | null>(null);
   const [reading, setReading] = useState<Reading>({ state: "first" });
   const [sessions, setSessions] = useState<RunningSession[]>([]);
+  /** 겉모습을 고르려고 누른 이름표. */
+  const [chosen, setChosen] = useState<Plate | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     // 컨텍스트를 버린 캔버스는 다시 쓸 수 없어서 열 때마다 새로 만든다.
     const canvas = document.createElement("canvas");
+    // 아래 목록과 같은 내용이라 낭독기에는 목록만 읽힌다
+    canvas.setAttribute("aria-hidden", "true");
     const layer = document.createElement("div");
     layer.className = "tavern-tags";
     host.append(canvas, layer);
@@ -36,7 +41,7 @@ export function TavernView() {
       layer.remove();
     };
 
-    const tags = createTags(layer);
+    const tags = createTags(layer, setChosen);
     // 펫은 열 때마다 새로 시작한다 — 화면을 떠난 사이에 끝난 일은 지나간 일이다
     const pets = createPets(guests);
     let mouse: { x: number; y: number } | null = null;
@@ -124,8 +129,7 @@ export function TavernView() {
   const note = noteOf(reading);
   return (
     <div className="tavern-view">
-      {/* 그림과 이름표는 아래 목록과 같은 내용이라 낭독기에는 목록만 읽힌다 */}
-      <div className="tavern-stage" ref={hostRef} aria-hidden="true" />
+      <div className="tavern-stage" ref={hostRef} />
       {sessions.length > 0 && (
         <ul className="tavern-list" aria-label="지금 도는 Claude 세션">
           {linesOf(sessions).map((line, i) => (
@@ -138,6 +142,7 @@ export function TavernView() {
           {note}
         </div>
       )}
+      {chosen && <LookDialog plate={chosen} onClose={() => setChosen(null)} />}
     </div>
   );
 }

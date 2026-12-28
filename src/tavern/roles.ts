@@ -3,10 +3,11 @@ import type { Species } from "./cast/pet";
 
 /** 펫의 역할: 탐색, 리뷰와 검증, 구현과 그 밖. */
 export type Role = "scout" | "review" | "build";
+export const ROLES: Role[] = ["scout", "review", "build"];
 export const ROLE_NAMES: Record<Role, string> = { scout: "탐색", review: "리뷰와 검증", build: "구현과 그 밖" };
 
 const SPECIES: Record<Role, Species> = { scout: "fox", review: "penguin", build: "dragon" };
-/** 역할마다의 동물. 펫의 종류는 여기서만 정한다. */
+/** 프로젝트에서 고르지 않았을 때 역할마다 나오는 동물. */
 export const speciesOf = (role: Role): Species => SPECIES[role];
 
 const SCOUTS = ["explorer", "explore", "web-fetch", "claude-code-guide"];

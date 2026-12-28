@@ -29,7 +29,7 @@ const TOPS: Box[] = TABLES.map((t) => {
   return { x: x - 20, y: y - 24, w: 40, h: 22 };
 });
 
-const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
+export const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 
 /** 저장소마다의 이름: 폴더 이름. 같은 이름이 또 있으면 구별될 때까지 윗폴더를 붙인다. */
 export function repoNames(repos: string[]): Map<string, string> {
@@ -82,13 +82,16 @@ export function linesOf(sessions: RunningSession[]): string[] {
 
 /** 글자 상자 하나. 크기는 글이 바뀔 때만 잰다. */
 class Tag {
-  private readonly el = document.createElement("div");
+  protected readonly el: HTMLElement;
   private text = "";
   private size = { w: 0, h: 0 };
   spot = -1;
-  constructor(layer: HTMLElement, className: string) {
+  constructor(layer: HTMLElement, className: string, kind: "div" | "button" = "div") {
+    this.el = document.createElement(kind);
     this.el.className = className;
     this.el.hidden = true;
+    // 같은 내용을 목록으로 읽어 주므로 글자뿐인 이름표는 낭독기에 읽히지 않는다
+    if (kind === "div") this.el.setAttribute("aria-hidden", "true");
     layer.append(this.el);
   }
   /** 세션 이름과 입력 글은 믿을 수 없는 글이라 글자로만 넣는다. */
@@ -118,9 +121,30 @@ class Tag {
   }
 }
 
-/** 장면 위의 이름표를 `layer`에 놓는다. 매 프레임 `follow`를 부른다. */
-export function createTags(layer: HTMLElement) {
-  const plates = PLATES.map(() => new Tag(layer, "tavern-tag tavern-plate"));
+/** 누른 이름표: 그 자리를 쓰는 프로젝트들과 색. 카운터는 여럿이다. */
+export type Plate = { projects: { repo: string; name: string }[]; cloak: Cloak; from: HTMLElement };
+
+/** 테이블과 카운터의 이름표. 누르면 그 프로젝트의 겉모습을 고른다. */
+class PlateTag extends Tag {
+  projects: Plate["projects"] = [];
+  constructor(layer: HTMLElement, cloak: Cloak, press: (plate: Plate) => void) {
+    super(layer, "tavern-tag tavern-plate", "button");
+    this.el.title = "겉모습 고르기";
+    this.el.setAttribute("aria-haspopup", "dialog");
+    // 맥의 웹뷰는 설정에 따라 단추에 Tab이 서지 않아, 서는 자리라고 적어 둔다
+    this.el.tabIndex = 0;
+    this.el.onclick = () => press({ projects: this.projects, cloak, from: this.el });
+  }
+  name(projects: Plate["projects"]) {
+    this.projects = projects;
+    const label = `${projects.map((p) => p.name).join(", ")} — 겉모습 고르기`;
+    if (this.el.getAttribute("aria-label") !== label) this.el.setAttribute("aria-label", label);
+  }
+}
+
+/** 장면 위의 이름표를 `layer`에 놓는다. 매 프레임 `follow`를 부른다. `press`는 테이블이나 카운터의 이름표를 누르면 불린다. */
+export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
+  const plates = PLATES.map(({ cloak }) => new PlateTag(layer, cloak, press));
   const names = new Map<string, Tag>();
   const owners = new Map<string, Tag>();
   const tip = new Tag(layer, "tavern-tag tavern-tip");
@@ -143,6 +167,7 @@ export function createTags(layer: HTMLElement) {
       plates.forEach((plate, i) => {
         const used = i < tables.length ? tables[i] && { repos: [tables[i].repo], extra: tables[i].extra } : counter;
         if (!used?.repos.length) return plate.hide();
+        plate.name(used.repos.map((repo) => ({ repo, name: called.get(repo)! })));
         const rest = used.repos.length - LISTED;
         const names = used.repos.slice(0, LISTED).map((r) => called.get(r)).join(" · ") + (rest > 0 ? ` 외 ${rest}` : "");
         const more = used.extra ? `+${used.extra}` : "";
