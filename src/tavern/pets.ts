@@ -233,7 +233,8 @@ export function createPets(guests: Pick<Guests, "list" | "sessions" | "tables">)
     const done = p.agent.state === "finished";
     if (!done && p.at === p.spot) return;
     p.wait -= dt;
-    if (p.wait > 0) return;
+    // 옮기는 중에 끝나면 나가던 펫처럼 바로 돌아선다
+    if (p.wait > 0 && !(done && p.walking)) return;
     if (done) become(p, "back");
     // 마당에 자리가 나서 화면 밖에서 걸어 들어온다. 짐은 들지 않아 두루마리를 들고 나가는 펫과 다르다
     else if (goToSpot(p, dt)) settle(p);
@@ -313,7 +314,7 @@ export function createPets(guests: Pick<Guests, "list" | "sessions" | "tables">)
     const running = [...rows].flatMap(([owner, agents]) => [...agents.values()].filter((a) => a.state === "running").map((agent) => ({ owner, agent })));
     for (const { owner, agent } of running) {
       const known = pets.get(agent.agent_id);
-      if (known && (known.stage === "out" || known.stage === "work")) continue;
+      if (known && (known.owner !== owner || known.stage === "out" || known.stage === "work")) continue;
       const p: Walker = known ?? {
         id: agent.agent_id, owner, agent, at: PET_AFAR, stage: "out", since: 0, facing: "a+", walking: false, step: 0, role: roleOf(agent), cloak: "red",
         missed: 0, spot: null, way: null, gone: 0, aim: "", stand: null, wait: 0, trail: null,
