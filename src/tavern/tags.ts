@@ -21,6 +21,8 @@ const PLATES = [
     return { cloak: "red" as Cloak, x: x + 10, y: y - 46, up: true };
   })(),
 ];
+/** 이름표의 테두리 밖으로 이만큼(px)까지 눌린다 — App.css의 `.tavern-plate::after`. */
+const PLATE_EDGE = 4;
 /** 카운터 이름표에 적는 프로젝트의 수. */
 const LISTED = 3;
 /** 테이블 위. 이름표가 되도록 덮지 않는다. */
@@ -121,30 +123,40 @@ class Tag {
   }
 }
 
-/** 누른 이름표: 그 자리를 쓰는 프로젝트들과 색. 카운터는 여럿이다. */
-export type Plate = { projects: { repo: string; name: string }[]; cloak: Cloak; from: HTMLElement };
+type Project = { repo: string; name: string };
+/** 누른 이름표: 그 자리를 쓰는 프로젝트들과 색. `shared`면 여럿이 함께 쓰는 카운터다. */
+export type Plate = { projects: Project[]; shared: boolean; cloak: Cloak; from: HTMLElement };
+
+/** 주점에 있는 프로젝트마다의 이름. */
+const namesIn = (guests: Guests) =>
+  repoNames([...guests.tables().flatMap((t) => (t ? [t.repo] : [])), ...guests.counter().repos, ...guests.list().map((g) => g.session.repo)]);
+/** 지금 카운터를 함께 쓰는 프로젝트들. */
+export function counterProjects(guests: Guests): Project[] {
+  const called = namesIn(guests);
+  return guests.counter().repos.map((repo) => ({ repo, name: called.get(repo)! }));
+}
 
 /** 테이블과 카운터의 이름표. 누르면 그 프로젝트의 겉모습을 고른다. */
 class PlateTag extends Tag {
-  projects: Plate["projects"] = [];
-  constructor(layer: HTMLElement, cloak: Cloak, press: (plate: Plate) => void) {
+  private projects: Project[] = [];
+  constructor(layer: HTMLElement, { cloak, shared }: Pick<Plate, "cloak" | "shared">, press: (plate: Plate) => void) {
     super(layer, "tavern-tag tavern-plate", "button");
     this.el.title = "겉모습 고르기";
     this.el.setAttribute("aria-haspopup", "dialog");
     // 맥의 웹뷰는 설정에 따라 단추에 Tab이 서지 않아, 서는 자리라고 적어 둔다
     this.el.tabIndex = 0;
-    this.el.onclick = () => press({ projects: this.projects, cloak, from: this.el });
+    this.el.onclick = () => press({ projects: this.projects, shared, cloak, from: this.el });
   }
-  name(projects: Plate["projects"]) {
+  name(projects: Project[]) {
     this.projects = projects;
-    const label = `${projects.map((p) => p.name).join(", ")} — 겉모습 고르기`;
+    const label = projects.map((p) => p.name).join(", ");
     if (this.el.getAttribute("aria-label") !== label) this.el.setAttribute("aria-label", label);
   }
 }
 
 /** 장면 위의 이름표를 `layer`에 놓는다. 매 프레임 `follow`를 부른다. `press`는 테이블이나 카운터의 이름표를 누르면 불린다. */
 export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
-  const plates = PLATES.map(({ cloak }) => new PlateTag(layer, cloak, press));
+  const plates = PLATES.map(({ cloak }, i) => new PlateTag(layer, { cloak, shared: i === TABLES.length }, press));
   const names = new Map<string, Tag>();
   const owners = new Map<string, Tag>();
   const tip = new Tag(layer, "tavern-tag tavern-tip");
@@ -162,7 +174,7 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
       const tables = guests.tables();
       const counter = guests.counter();
       const list = guests.list();
-      const called = repoNames([...tables.flatMap((t) => (t ? [t.repo] : [])), ...counter.repos, ...list.map((g) => g.session.repo)]);
+      const called = namesIn(guests);
       const labels: Box[] = [];
       plates.forEach((plate, i) => {
         const used = i < tables.length ? tables[i] && { repos: [tables[i].repo], extra: tables[i].extra } : counter;
@@ -180,6 +192,10 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
         labels.push(box);
       });
 
+      const isUnderMouse = (b: Box, edge = 0) => !!mouse && mouse.x > b.x - edge && mouse.x < b.x + b.w + edge && mouse.y > b.y - edge && mouse.y < b.y + b.h + edge;
+      // 이름표를 누를 자리에서는 밑에 있는 이의 설명을 띄우지 않는다
+      const onPlate = labels.some((b) => isUnderMouse(b, PLATE_EDGE));
+
       const sessions = new Map(guests.sessions().map((s) => [s.session_id, s]));
       const troop = pets.list().filter((p) => p.stage !== "gone" && sessions.has(p.owner));
       type Shown = { id: string; g?: Guest; p?: Pet; box: Box };
@@ -187,7 +203,7 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
         .filter(({ box: b }) => b.x + b.w / 2 > 0 && b.x + b.w / 2 < VIEW.w && b.y + b.h * 0.7 < VIEW.h)
         .map((s) => ({ ...s, box: css(s.box) }));
       // 겹쳐 있으면 더 앞(아래)에 선 이
-      const over = mouse && shown.filter(({ box: b }) => mouse.x > b.x && mouse.x < b.x + b.w && mouse.y > b.y && mouse.y < b.y + b.h)
+      const over = onPlate ? null : shown.filter((s) => isUnderMouse(s.box))
         .reduce<Shown | null>((p, q) => (p && p.box.y + p.box.h > q.box.y + q.box.h ? p : q), null);
       const tops = TOPS.map(css);
       const others = (id: string) => shown.filter((o) => o.id !== id).map((o) => o.box);

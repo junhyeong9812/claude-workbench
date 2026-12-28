@@ -6,7 +6,7 @@ import { createGuests } from "./guests";
 import type { SeatCount } from "./layout";
 import { LookDialog } from "./LookDialog";
 import { checkedBy, createPets } from "./pets";
-import { createTags, linesOf, type Plate } from "./tags";
+import { counterProjects, createTags, linesOf, type Plate } from "./tags";
 import { startTavern, type Tavern } from "./tavern";
 
 /** 화면을 떠났다 돌아와도 프로젝트의 테이블과 색이 그대로이도록 앱이 켜져 있는 동안 기억한다. */
@@ -128,7 +128,7 @@ export function TavernView() {
     return <div className="tavern-note">주점을 그릴 수 없습니다. 이 화면에는 WebGL2가 필요합니다. ({error})</div>;
   const note = noteOf(reading);
   return (
-    <div className="tavern-view">
+    <div className="tavern-view" tabIndex={-1}>
       <div className="tavern-stage" ref={hostRef} />
       {sessions.length > 0 && (
         <ul className="tavern-list" aria-label="지금 도는 Claude 세션">
@@ -142,7 +142,7 @@ export function TavernView() {
           {note}
         </div>
       )}
-      {chosen && <LookDialog plate={chosen} onClose={() => setChosen(null)} />}
+      {chosen && <LookDialog plate={chosen.shared ? { ...chosen, projects: counterProjects(guests) } : chosen} onClose={() => setChosen(null)} />}
     </div>
   );
 }

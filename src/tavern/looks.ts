@@ -36,14 +36,9 @@ let looks = new Map<string, Look>();
 const watchers = new Set<() => void>();
 function show(rows: Map<string, unknown>) {
   looks = new Map([...rows].map(([repo, v]) => [repo, usable(v)]));
-  for (const [repo, { look }] of unsaved) looks.set(repo, look);
   for (const tell of watchers) tell();
 }
 show(saved());
-// 앱의 다른 창에서 고른 것
-window.addEventListener("storage", (e) => {
-  if (e.key === KEY || e.key === null) show(saved());
-});
 
 /** 프로젝트(세션의 `repo`)에서 고른 겉모습. 저장된 값 가운데 쓸 수 없는 칸은 고르지 않은 것으로 본다. */
 export const lookOf = (repo: string): Look => looks.get(repo) ?? USUAL;
@@ -51,7 +46,7 @@ export const lookOf = (repo: string): Look => looks.get(repo) ?? USUAL;
 /** 그 프로젝트의 겉모습을 통째로 바꾸고 이 PC에 저장한다. `{}`이면 기본으로 되돌린다. */
 export function chooseLook(repo: string, look: Look): void {
   unsaved.set(repo, { look, why: "" });
-  // 저장은 모든 창이 함께 쓴다. 그새 다른 창이 고른 것을 지우지 않게 새로 읽어 이 프로젝트의 것만 바꾼다
+  // 앱을 둘 켜면 저장을 함께 쓴다. 그새 저장된 다른 프로젝트의 것을 지우지 않게 새로 읽어 고른 것만 바꾼다
   const rows = saved();
   for (const [r, { look }] of unsaved) {
     if (Object.keys(look).length) rows.set(r, look);

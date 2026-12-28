@@ -70,13 +70,12 @@ describe("겉모습을 저장하기", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => vi.restoreAllMocks());
 
-  it("다른 창에서 고른 것을 지우지 않고, 알게 되면 바로 보여 준다", async () => {
+  it("그새 저장된 다른 프로젝트의 것을 지우지 않는다", async () => {
     const [here, there] = [await startApp(), await startApp()];
     here.chooseLook(SHOP, { job: "knight" });
     there.chooseLook(DIARY, { job: "bard" });
-    window.dispatchEvent(new StorageEvent("storage", { key: localStorage.key(0) }));
-    expect([here.lookOf(DIARY), there.lookOf(SHOP)]).toEqual([{ job: "bard" }, { job: "knight" }]);
-    expect((await startApp()).lookOf(SHOP)).toEqual({ job: "knight" });
+    const next = await startApp();
+    expect([next.lookOf(SHOP), next.lookOf(DIARY)]).toEqual([{ job: "knight" }, { job: "bard" }]);
   });
 
   it("저장하지 못하면 고른 것을 화면에 남기고 까닭을 알리며, 다음에 고를 때 함께 저장한다", async () => {
@@ -85,7 +84,6 @@ describe("겉모습을 저장하기", () => {
       throw new Error("자리가 없음");
     });
     chooseLook(SHOP, { job: "knight" });
-    window.dispatchEvent(new StorageEvent("storage", { key: null }));
     expect([lookOf(SHOP), unsavedWhy(SHOP), unsavedWhy(DIARY)]).toEqual([{ job: "knight" }, "자리가 없음", null]);
 
     full.mockRestore();
@@ -199,7 +197,7 @@ describe("겉모습 고르기", () => {
     expect((await startApp()).seen(SHOP)).toEqual(chosen);
 
     // 한 칸이 모르는 값이면 그 칸만 기본이고 나머지는 고른 대로다. constructor는 모든 객체에 있는 이름이다
-    for (const unknown of ["unicorn", "constructor", 7]) {
+    for (const unknown of ["no-such-animal", "constructor", 7]) {
       const lose = async (value: string) => {
         const { seen } = await reopen((text) => text.replace(JSON.stringify(value), JSON.stringify(unknown)));
         expect(seen(DIARY)).toEqual(diary);

@@ -1,12 +1,15 @@
 import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type Job, JOB_NAMES, JOBS } from "./cast/adventurer";
 import { PET_GROUPS, PET_NAMES, type Species } from "./cast/pet";
+import type { Picture } from "./cast/dots";
 import { pictureOf, pictureOfPet, WORK } from "./cast/stage";
-import { type Cloak, CLOAKS } from "./colors";
+import type { Cloak } from "./colors";
+import { strokes } from "./hangul";
 import { chooseLook, type Look, lookOf, unsavedWhy, watchLooks } from "./looks";
 import { Portrait } from "./Portrait";
 import { type Role, ROLE_NAMES, ROLES, speciesOf } from "./roles";
-import { hex, type Plate } from "./tags";
+import type { Plate } from "./tags";
+import { TavernDialog } from "./TavernDialog";
 
 /** 고르는 칸: 캐릭터와 역할마다의 펫. */
 type Slot = "job" | Role;
@@ -16,38 +19,43 @@ const drawJob = (job: Job, cloak: Cloak) => pictureOf({ job, cloak, hair: 1, fac
 /** 자동은 여섯 직업을 번갈아 보인다. */
 const drawJobs = (job: Job | undefined, cloak: Cloak) => (job ? [job] : JOBS).map((j) => drawJob(j, cloak));
 
-/** 이름에 `text`가 든 동물만 남긴 묶음. 한글은 치는 동안 끝 글자가 아직 다른 글자라, 맞는 것이 없으면 마지막 낱자를 빼고 찾는다. */
+/** 이름에 `text`가 든 동물만 남긴 묶음. */
 export function findPets(text: string): typeof PET_GROUPS {
-  const letters = (s: string) => s.replace(/\s/g, "").toLowerCase().normalize("NFD");
-  const wanted = letters(text);
-  const find = (part: string) =>
-    PET_GROUPS.map((g) => ({ ...g, species: g.species.filter((s) => letters(PET_NAMES[s]).includes(part)) })).filter((g) => g.species.length);
-  const found = find(wanted);
-  return found.length || wanted.length < 2 ? found : find(wanted.slice(0, -1));
+  const wanted = strokes(text);
+  return PET_GROUPS.map((g) => ({ ...g, species: g.species.filter((s) => strokes(PET_NAMES[s]).includes(wanted)) })).filter((g) => g.species.length);
 }
+
+/** 위쪽 칸에 번갈아 보이는 그림들: 고른 캐릭터(자동이면 모두), 또는 고른 펫이 일하는 모습. */
+export const slotFrames = (slot: Slot, look: Look, cloak: Cloak): Picture[] =>
+  slot === "job"
+    ? drawJobs(look.job, cloak)
+    : [0, 1, 2, 3].map((step) => pictureOfPet({ species: look[slot] ?? speciesOf(slot), cloak, facing: "a+" }, { ...WORK[slot], step }));
+/** 위쪽 칸의 그림 크기(장면 px). 종이를 펴 놓고 보는 모습이 가장 넓다. */
+export const SLOT_SIZE: Record<Slot, { w: number; h: number }> = {
+  job: { w: 46, h: 48 },
+  scout: { w: 46, h: 48 },
+  review: { w: 54, h: 48 },
+  build: { w: 46, h: 48 },
+};
 
 /** 이름표를 누른 프로젝트의 겉모습을 고르는 창. 고르면 바로 저장되고 주점에 나타난다. */
 export function LookDialog({ plate, onClose }: { plate: Plate; onClose: () => void }) {
-  const { projects, cloak, from } = plate;
+  const { projects, shared, cloak, from } = plate;
   const id = useId();
-  const [repo, setRepo] = useState(projects[0].repo);
+  const [picked, setPicked] = useState(projects[0]);
+  const { repo } = picked;
   const [slot, setSlot] = useState<Slot>("job");
   const look = useSyncExternalStore(watchLooks, () => lookOf(repo));
   const why = useSyncExternalStore(watchLooks, () => unsavedWhy(repo));
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  /** 누른 테이블을 가리지 않는 쪽. */
-  const [side] = useState(() => {
+  const [pressedX] = useState(() => {
     const { left, width } = from.getBoundingClientRect();
-    return left + width / 2 > window.innerWidth / 2 ? "left" : "right";
+    return left + width / 2;
   });
+  /** 고르던 프로젝트는 그새 떠났어도 남긴다. */
+  const choices = projects.some((p) => p.repo === repo) ? projects : [picked, ...projects];
 
-  const focusTab = () => dialogRef.current?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
-  useLayoutEffect(() => {
-    if (!dialogRef.current!.open) dialogRef.current!.showModal();
-    focusTab();
-  }, []);
-  // 맥의 웹뷰는 누른 단추에 초점을 주지 않아서, 돌아갈 곳을 창이 스스로 알지 못한다
-  useEffect(() => () => from.focus(), [from]);
+  const focusTab = () => document.getElementById(`${id}${slot}`)?.focus();
+  useLayoutEffect(focusTab, []);
 
   /** 기본값은 고르지 않은 것으로 둔다. */
   const choose = (value: Job | Species | undefined) => {
@@ -56,41 +64,27 @@ export function LookDialog({ plate, onClose }: { plate: Plate; onClose: () => vo
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      className={`tavern-look tavern-look-${side}`}
-      aria-labelledby={`${id}title ${id}project`}
-      onClose={onClose}
-      // 앱의 단축키가 창 뒤에서 움직이지 않게 한다
-      onKeyDown={(e) => e.stopPropagation()}
-      onMouseDown={(e) => {
-        const r = e.currentTarget.getBoundingClientRect();
-        const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-        if (e.target !== e.currentTarget || !outside) return;
-        e.preventDefault(); // 초점이 누른 곳으로 가지 않고 이름표로 돌아간다
-        onClose();
-      }}
-    >
-      <header className="tavern-look-head">
-        <i style={{ background: hex(CLOAKS[cloak][2]) }} />
-        <h2 id={`${id}title`}>겉모습 고르기</h2>
-        {projects.length > 1 ? (
-          <select id={`${id}project`} className="tavern-look-project" aria-label="프로젝트" title={repo} value={repo} onChange={(e) => setRepo(e.target.value)}>
-            {projects.map((p) => (
+    <TavernDialog
+      title="겉모습 고르기"
+      subject={
+        shared ? (
+          <select aria-label="프로젝트" title={repo} value={repo} onChange={(e) => setPicked(choices.find((p) => p.repo === e.target.value)!)}>
+            {choices.map((p) => (
               <option key={p.repo} value={p.repo}>
                 {p.name}
               </option>
             ))}
           </select>
         ) : (
-          <span id={`${id}project`} className="tavern-look-project" title={repo}>
-            {projects[0].name}
-          </span>
-        )}
-        <button className="toolbar-btn" onClick={onClose}>
-          닫기
-        </button>
-      </header>
+          <span title={repo}>{picked.name}</span>
+        )
+      }
+      cloak={cloak}
+      pressedX={pressedX}
+      from={from}
+      className="tavern-look"
+      onClose={onClose}
+    >
       <Slots id={id} look={look} cloak={cloak} slot={slot} onSlot={setSlot} />
       <div className="tavern-look-panel" role="tabpanel" id={`${id}panel`} aria-labelledby={`${id}${slot}`}>
         {slot === "job" ? (
@@ -118,7 +112,7 @@ export function LookDialog({ plate, onClose }: { plate: Plate; onClose: () => vo
           모두 기본값으로
         </button>
       </footer>
-    </dialog>
+    </TavernDialog>
   );
 }
 
@@ -149,11 +143,8 @@ function Slots({ id, look, cloak, slot, onSlot }: { id: string; look: Look; cloa
             <b>{s === "job" ? "캐릭터" : ROLE_NAMES[s]}</b>
             <Portrait
               of={`${s} ${name} ${cloak}`}
-              frames={() =>
-                s === "job" || !species ? drawJobs(look.job, cloak) : [0, 1, 2, 3].map((step) => pictureOfPet({ species, cloak, facing: "a+" }, { ...WORK[s], step }))
-              }
-              w={46}
-              h={46}
+              frames={() => slotFrames(s, look, cloak)}
+              {...SLOT_SIZE[s]}
               beat={beat}
             />
             <span>

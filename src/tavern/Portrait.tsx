@@ -7,12 +7,16 @@ const BUDGET = 4;
 const waiting = new Set<() => void>();
 function paintSome() {
   const start = performance.now();
-  for (const paint of waiting) {
-    waiting.delete(paint);
-    paint();
-    if (performance.now() - start > BUDGET) break;
+  try {
+    for (const paint of waiting) {
+      waiting.delete(paint);
+      paint();
+      if (performance.now() - start > BUDGET) break;
+    }
+  } finally {
+    // 그림 하나가 오류를 내도 나머지는 다음 프레임에 이어서 찍는다
+    if (waiting.size) requestAnimationFrame(paintSome);
   }
-  if (waiting.size) requestAnimationFrame(paintSome);
 }
 /** 차례가 오면 찍는다. 돌려준 것을 부르면 그만둔다. */
 function paintLater(paint: () => void): () => void {
