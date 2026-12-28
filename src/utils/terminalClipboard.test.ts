@@ -119,4 +119,18 @@ describe("OSC 52", () => {
     expect(delivered).toEqual([]);
     expect(clipboard).toEqual([]);
   });
+
+  it("깨진 OSC 52는 무시하고 화면은 계속 나온다", async () => {
+    attachOsc52(term, { allowWrite: true, writeClipboard });
+
+    // 기다리지 않는다 — 처리기가 던지면 xterm의 출력이 멈춰 이 쓰기는 끝나지 않는다.
+    void printOsc52("c;%%%broken");
+    term.write("next output");
+
+    await vi.waitFor(
+      () => expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("next output"),
+      { timeout: 200, interval: 10 },
+    );
+    expect(clipboard).toEqual([]);
+  });
 });
