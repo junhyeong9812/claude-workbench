@@ -1,6 +1,7 @@
 //! 저장 스냅샷·원문 detail·세션 CRUD 커맨드 — P5 B-c 분할. 절단은 IPC 반환
 //! 경계만(P1 계약 — cap_content는 timeline 소유).
 
+use core_lib::jsonl::agent_transcripts;
 use core_lib::TimelineItem;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -194,11 +195,15 @@ pub async fn claude_running_sessions(
     tauri::async_runtime::spawn_blocking(|| {
         let projects_root = core_lib::jsonl::claude_projects_root()
             .ok_or_else(|| AppError::new("Claude home not found"))?;
-        Ok(core_lib::session_registry::list_sessions(
+        core_lib::session_registry::list_sessions(
             &projects_root.with_file_name("sessions"),
             &projects_root,
             core_lib::session_registry::is_session_process,
-        ))
+        )
+        .map_err(|e| {
+            eprintln!("claude_running_sessions: 도는 세션을 확인하지 못했습니다 ({e})");
+            AppError::new(io_message("Running session lookup", &e))
+        })
     })
     .await
     .map_err(|_| AppError::new("Running session lookup task failed"))?
@@ -349,47 +354,6 @@ struct AgentMeta {
     /// 중첩이면 띄운 에이전트의 id(없으면 본 세션이 띄웠다).
     parent: Option<String>,
     label: Option<String>,
-}
-
-/// 서브에이전트 전사의 위치 — `subagents/agent-<id>.jsonl`, 그리고 워크플로가 띄운
-/// 것은 `subagents/workflows/<wf>/agent-<id>.jsonl`(실측: meta 6,129개 중 214개).
-///
-/// 폴더가 **없으면** 그런 기록이 없는 것이다(빈 맵). 폴더나 그 항목을 **읽지
-/// 못하면** 오류다 — 빈 맵으로 두면 그 턴의 서브에이전트 수정이 소리 없이 빠진다.
-fn agent_transcripts(
-    sub_dir: &std::path::Path,
-) -> std::io::Result<std::collections::BTreeMap<String, std::path::PathBuf>> {
-    fn scan(
-        dir: &std::path::Path,
-        out: &mut std::collections::BTreeMap<String, std::path::PathBuf>,
-        workflows: bool,
-    ) -> std::io::Result<()> {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        for entry in entries {
-            let f = entry?.path();
-            let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
-            if workflows && name == "workflows" && f.is_dir() {
-                for wf in std::fs::read_dir(&f)? {
-                    let wf = wf?.path();
-                    if wf.is_dir() {
-                        scan(&wf, out, false)?;
-                    }
-                }
-                continue;
-            }
-            if let Some(aid) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl")) {
-                out.entry(aid.to_string()).or_insert(f);
-            }
-        }
-        Ok(())
-    }
-    let mut out = std::collections::BTreeMap::new();
-    scan(sub_dir, &mut out, true)?;
-    Ok(out)
 }
 
 /// 서브에이전트 전사마다 그 meta(meta 파일이 없거나 깨졌으면 None — "귀속할 수

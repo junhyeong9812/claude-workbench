@@ -1,18 +1,21 @@
 //! **Session registry** — every Claude session running on this machine, read from
 //! the CLI's own `~/.claude/sessions/<pid>.json` files. Read-only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
+use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::codex_rollout::parse_rfc3339_ms;
-use crate::jsonl::{find_session_jsonl, locations_from_input, map_tool_kind, Content, RawRecord};
+use crate::jsonl::{
+    agent_transcripts, find_session_jsonl, locations_from_input, map_tool_kind, Content, RawRecord,
+};
 use crate::timeline::ItemKind;
 
 /// Transcripts are read from the end in pieces of this size.
@@ -28,8 +31,9 @@ pub struct RegisteredSession {
     /// The CLI's `status`, verbatim (`idle`·`busy`·`waiting`·`shell` seen so far).
     /// `None` right after start, before the CLI has written one.
     pub status: Option<String>,
-    /// What the user last typed into it (the transcript's last `lastPrompt`) — the
-    /// one-line summary of the work. `None` when there is none.
+    /// What the user last typed into it (the transcript's last `lastPrompt`),
+    /// verbatim. It may span several lines; the screen shortens it to one. `None`
+    /// when there is none.
     pub last_prompt: Option<String>,
     /// The directory the session was started in.
     pub cwd: String,
@@ -57,59 +61,87 @@ struct SessionFile {
 /// Is `pid` still the process that started at `proc_start` (the session file's
 /// `procStart`, UTC)? A pid is reused after its process ends, so a running pid
 /// alone does not mean the session is. Reads the process table; sends no signal.
-pub fn is_session_process(pid: u32, proc_start: Option<&str>) -> bool {
-    match proc_start {
+/// An error means the process table could not be read, not that the process ended.
+pub fn is_session_process(pid: u32, proc_start: Option<&str>) -> io::Result<bool> {
+    Ok(match proc_start {
         // `ps` pads a one-digit day with a second space.
-        Some(start) => ps(pid, "lstart=")
+        Some(start) => ps(pid, "lstart=")?
             .is_some_and(|now| now.split_whitespace().eq(start.split_whitespace())),
-        None => ps(pid, "comm=")
+        None => ps(pid, "comm=")?
             .is_some_and(|comm| Path::new(comm.trim()).file_name().is_some_and(|n| n == "claude")),
-    }
+    })
 }
 
 /// One `ps` column of `pid`; `None` when there is no such process. One call per
 /// pid: `ps` rejects its whole list over a single pid that is out of range.
-fn ps(pid: u32, column: &str) -> Option<String> {
+fn ps(pid: u32, column: &str) -> io::Result<Option<String>> {
     let out = Command::new("ps")
         .args(["-o", column, "-p", &pid.to_string()])
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
-        .output()
-        .inspect_err(|e| eprintln!("session_registry: ps 실행 실패 — 세션을 확인할 수 없습니다 ({e})"))
-        .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        .output()?;
+    if out.status.success() {
+        return Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()));
+    }
+    // `ps` exits with 1 for a pid it does not find (silently) and for one no process
+    // can have; anything else it complains about is a failure to look.
+    let complaint = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() == Some(1)
+        && (complaint.trim().is_empty() || complaint.contains("process id too large"))
+    {
+        return Ok(None);
+    }
+    Err(io::Error::other(format!("ps: {} {}", out.status, complaint.trim())))
 }
 
 /// The sessions in `sessions_dir` whose process is still running.
 ///
 /// `is_alive` gets the file's `pid` and `procStart` — [`is_session_process`] in
 /// production; it is a parameter so tests need no real process.
+///
+/// An error when the folder or a process could not be checked: an empty list
+/// means that no session is running.
 pub fn list_sessions(
     sessions_dir: &Path,
     projects_root: &Path,
-    is_alive: impl Fn(u32, Option<&str>) -> bool,
-) -> Vec<RegisteredSession> {
+    is_alive: impl Fn(u32, Option<&str>) -> io::Result<bool>,
+) -> io::Result<Vec<RegisteredSession>> {
     let entries = match std::fs::read_dir(sessions_dir) {
         Ok(entries) => entries,
-        Err(e) => {
-            // Absent until the CLI runs for the first time.
-            if e.kind() != io::ErrorKind::NotFound {
-                eprintln!("session_registry: 세션 폴더를 읽지 못했습니다 ({e})");
-            }
-            return Vec::new();
-        }
+        // Absent until the CLI runs for the first time.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    let mut repos = Repos::default();
-    entries
-        .flatten()
-        .map(|entry| entry.path())
+    let mut running = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
         // The folder also holds each session's `.key`, which is never opened.
-        .filter(|path| path.extension().is_some_and(|x| x == "json"))
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
         // A file caught half-written is whole again on the next call.
-        .filter_map(|path| serde_json::from_slice::<SessionFile>(&std::fs::read(path).ok()?).ok())
-        .filter(|s| is_alive(s.pid, s.proc_start.as_deref()))
+        let Some(s) = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<SessionFile>(&bytes).ok())
+        else {
+            continue;
+        };
+        if is_alive(s.pid, s.proc_start.as_deref())? {
+            running.push(s);
+        }
+    }
+
+    let mut remembered = REMEMBERED.lock().unwrap_or_else(|e| e.into_inner());
+    let Remembered { transcripts: before, main_trees } = std::mem::take(&mut *remembered);
+    let mut reader = Reader {
+        before,
+        now: Transcripts::new(),
+        repos: Repos { main_trees, ..Repos::default() },
+    };
+    let sessions = running
+        .into_iter()
         .map(|s| {
-            let work = last_work(projects_root, &s, &mut repos);
+            let work = last_work(projects_root, &s, &mut reader);
             RegisteredSession {
                 pid: s.pid,
                 session_id: s.session_id,
@@ -119,19 +151,48 @@ pub fn list_sessions(
                 repo: work
                     .edit
                     .map(|e| e.repo)
-                    .or_else(|| repos.main_tree(Path::new(&s.cwd)))
+                    .or_else(|| reader.repos.main_tree(Path::new(&s.cwd)))
                     .unwrap_or_else(|| s.cwd.clone()),
                 cwd: s.cwd,
                 remote: s.bridge_session_id.is_some(),
             }
         })
-        .collect()
+        .collect();
+    let mut transcripts = reader.now;
+    // What was read under another root is not this call's to forget.
+    transcripts.extend(reader.before.into_iter().filter(|(path, _)| !path.starts_with(projects_root)));
+    *remembered = Remembered { transcripts, main_trees: reader.repos.main_trees };
+    Ok(sessions)
+}
+
+/// Transcript → its size and mtime when it was read, and what was found in it.
+type Transcripts = HashMap<PathBuf, (u64, SystemTime, Work)>;
+
+/// What is kept between calls, until the app ends.
+#[derive(Default)]
+struct Remembered {
+    /// What the last call read, so that an unchanged transcript is not read again.
+    /// Only the files the last call for each projects root needed, so it does not
+    /// grow with the history.
+    transcripts: Transcripts,
+    main_trees: HashMap<PathBuf, String>,
+}
+
+static REMEMBERED: LazyLock<Mutex<Remembered>> = LazyLock::new(Mutex::default);
+
+/// The state of one [`list_sessions`] call.
+struct Reader {
+    before: Transcripts,
+    now: Transcripts,
+    repos: Repos,
 }
 
 /// An edit of a file in a repository that is still there.
 #[derive(Clone)]
 struct Edit {
     at_ms: i64,
+    /// The folder of the edited file.
+    dir: PathBuf,
     /// The repository's main working tree.
     repo: String,
 }
@@ -145,28 +206,31 @@ struct Work {
 
 /// The session's last prompt, and the last edit by it or any of its subagents.
 ///
-/// 단순화: 결과를 기억하지 않고 부를 때마다 다시 읽는다. 저장소의 파일을 고친 적이
-/// 없는 세션은 기록 전체를 읽게 된다 — 한 번 부르는 데 200ms를 넘으면 파일의 크기와
-/// 수정 시각으로 결과를 기억한다.
-fn last_work(projects_root: &Path, s: &SessionFile, repos: &mut Repos) -> Work {
+/// 단순화: 바뀌지 않은 기록은 기억한 결과를 쓰고, 바뀐 기록은 끝에서부터 마지막
+/// 수정까지 다시 읽는다. 저장소의 파일을 고친 적이 없는 세션은 계속 커지는 기록을 부를
+/// 때마다 전부 읽는다 — 그 때문에 한 번 부르는 데 200ms를 넘으면 늘어난 부분만 읽는다.
+fn last_work(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> Work {
     if !crate::snapshot::is_safe_uuid(&s.session_id) {
         return Work::default();
     }
-    // The transcript appears only after the first turn.
-    let Ok(Some(main)) = find_session_jsonl(projects_root, &s.session_id) else {
-        return Work::default();
+    let main = match find_session_jsonl(projects_root, &s.session_id) {
+        Ok(Some(main)) => main,
+        // The transcript appears only after the first turn.
+        Ok(None) => return Work::default(),
+        Err(e) => {
+            eprintln!("session_registry: 기록을 찾지 못했습니다: {} ({e})", s.session_id);
+            return Work::default();
+        }
     };
     let cwd = Path::new(&s.cwd);
-    let mut work = read_work(&main, true, cwd, repos);
+    let mut work = reader.work(&main, true, cwd);
 
-    let mut agents: Vec<(i64, PathBuf)> = std::fs::read_dir(main.with_extension("").join("subagents"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|path| Some((modified_ms(&path)?, path)))
-        .collect();
+    let agents = agent_transcripts(&main.with_extension("").join("subagents")).unwrap_or_else(|e| {
+        eprintln!("session_registry: 서브에이전트 기록을 찾지 못했습니다: {} ({e})", s.session_id);
+        Default::default()
+    });
+    let mut agents: Vec<(i64, PathBuf)> =
+        agents.into_values().filter_map(|path| Some((modified_ms(&path)?, path))).collect();
     agents.sort_by(|a, b| b.0.cmp(&a.0));
     for (modified, path) in agents {
         let last = work.edit.as_ref().map(|e| e.at_ms);
@@ -174,7 +238,7 @@ fn last_work(projects_root: &Path, s: &SessionFile, repos: &mut Repos) -> Work {
         if last.is_some_and(|at| modified < at) {
             break;
         }
-        let edit = read_work(&path, false, cwd, repos).edit;
+        let edit = reader.work(&path, false, cwd).edit;
         if edit.as_ref().map(|e| e.at_ms) > last {
             work.edit = edit;
         }
@@ -187,29 +251,88 @@ fn modified_ms(path: &Path) -> Option<i64> {
     i64::try_from(since.as_millis()).ok()
 }
 
+impl Reader {
+    /// The last edit in the transcript at `path` — and its last prompt, if
+    /// `want_prompt`.
+    fn work(&mut self, path: &Path, want_prompt: bool, cwd: &Path) -> Work {
+        let read = path.metadata().and_then(|m| Ok((m.len(), m.modified()?))).and_then(|(len, at)| {
+            let known = self.before.remove(path).filter(|(l, a, _)| (*l, *a) == (len, at));
+            // The file is the same, but the repository may not be: ask again.
+            let known = known.and_then(|(_, _, mut work)| {
+                if let Some(edit) = &mut work.edit {
+                    edit.repo = self.repos.main_tree(&edit.dir)?;
+                }
+                Some(work)
+            });
+            self.repos.failed = false;
+            let work = match known {
+                Some(work) => work,
+                None => read_work(path, want_prompt, cwd, &mut self.repos)?,
+            };
+            // An edit passed over because git failed may count on the next call.
+            if !self.repos.failed {
+                self.now.insert(path.to_path_buf(), (len, at, work.clone()));
+            }
+            Ok(work)
+        });
+        read.unwrap_or_else(|e: io::Error| {
+            eprintln!("session_registry: 기록을 읽지 못했습니다: {} ({e})", path.display());
+            Work::default()
+        })
+    }
+}
+
 /// Read `path` backwards until its last edit — and its last prompt, if
 /// `want_prompt` — is found.
-fn read_work(path: &Path, want_prompt: bool, cwd: &Path, repos: &mut Repos) -> Work {
+fn read_work(path: &Path, want_prompt: bool, cwd: &Path, repos: &mut Repos) -> io::Result<Work> {
     let mut work = Work::default();
-    let read = File::open(path).and_then(|mut file| {
-        lines_from_end(&mut file, |line| {
-            if want_prompt && work.prompt.is_none() {
-                work.prompt = prompt_in(line);
-            }
-            if work.edit.is_none() {
-                work.edit = edit_in(line, cwd, repos);
-            }
-            if work.edit.is_some() && (work.prompt.is_some() || !want_prompt) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-    });
-    if let Err(e) = read {
-        eprintln!("session_registry: 기록을 끝까지 읽지 못했습니다: {} ({e})", path.display());
+    // The tool calls that succeeded. A call's result is written after it, so it is
+    // met first here.
+    let mut succeeded = HashSet::new();
+    lines_from_end(&mut File::open(path)?, |line| {
+        if want_prompt && work.prompt.is_none() {
+            work.prompt = prompt_in(line);
+        }
+        if work.edit.is_none() {
+            succeeded.extend(successes_in(line));
+            work.edit = edit_in(line, &succeeded, cwd, repos);
+        }
+        if work.edit.is_some() && (work.prompt.is_some() || !want_prompt) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })?;
+    Ok(work)
+}
+
+/// The ids of the tool calls that one transcript line reports as done without an
+/// error.
+fn successes_in(line: &str) -> Vec<String> {
+    // Only what is needed is kept: results are most of a transcript's bytes.
+    #[derive(Deserialize)]
+    struct Record {
+        message: Message,
     }
-    work
+    #[derive(Deserialize)]
+    struct Message {
+        content: Vec<Block>,
+    }
+    #[derive(Deserialize)]
+    struct Block {
+        tool_use_id: Option<String>,
+        is_error: Option<bool>,
+    }
+    if !line.contains("\"tool_result\"") {
+        return Vec::new();
+    }
+    let Ok(rec) = serde_json::from_str::<Record>(line) else { return Vec::new() };
+    rec.message
+        .content
+        .into_iter()
+        .filter(|b| b.is_error != Some(true))
+        .filter_map(|b| b.tool_use_id)
+        .collect()
 }
 
 fn prompt_in(line: &str) -> Option<String> {
@@ -225,8 +348,15 @@ fn prompt_in(line: &str) -> Option<String> {
     serde_json::from_str::<LastPrompt>(line).ok()?.last_prompt
 }
 
-/// The last edit in one transcript line whose file is in a repository.
-fn edit_in(line: &str, cwd: &Path, repos: &mut Repos) -> Option<Edit> {
+/// The last edit in one transcript line that succeeded and whose file is in a
+/// repository. A rejected or failed edit, or one still waiting for approval,
+/// changed nothing.
+fn edit_in(
+    line: &str,
+    succeeded: &HashSet<String>,
+    cwd: &Path,
+    repos: &mut Repos,
+) -> Option<Edit> {
     if !line.contains("\"tool_use\"") {
         return None;
     }
@@ -240,11 +370,13 @@ fn edit_in(line: &str, cwd: &Path, repos: &mut Repos) -> Option<Edit> {
     blocks.iter().rev().find_map(|block| {
         if block.get("type")?.as_str()? != "tool_use"
             || map_tool_kind(block.get("name")?.as_str()?) != ItemKind::Edit
+            || !succeeded.contains(block.get("id")?.as_str()?)
         {
             return None;
         }
         let file = locations_from_input(block.get("input")?).pop()?;
-        Some(Edit { at_ms, repo: repos.main_tree(cwd.join(file).parent()?)? })
+        let dir = cwd.join(file).parent()?.to_path_buf();
+        Some(Edit { at_ms, repo: repos.main_tree(&dir)?, dir })
     })
 }
 
@@ -282,30 +414,65 @@ fn lines_from_end(
     Ok(())
 }
 
-/// Directory → the main working tree of its repository, asking git once per
-/// repository.
+/// Directory → the main working tree of its repository.
 #[derive(Default)]
-struct Repos(HashMap<PathBuf, Option<String>>);
+struct Repos {
+    /// Working tree → its main working tree, for every one git has confirmed since
+    /// the app started. A removed worktree leaves nothing on disk that says which
+    /// repository it belonged to.
+    main_trees: HashMap<PathBuf, String>,
+    /// What git answered in this call, asked once per working tree; `None` when it
+    /// failed.
+    asked: HashMap<PathBuf, Option<String>>,
+    /// Set when an answer was missing because git failed.
+    failed: bool,
+}
 
 impl Repos {
     /// `None` when `dir` is in no repository. `dir` itself may be gone already.
     fn main_tree(&mut self, dir: &Path) -> Option<String> {
-        let root = dir.ancestors().find(|d| d.join(".git").exists())?;
-        if let Some(known) = self.0.get(root) {
-            return known.clone();
+        // Nearest first, so that a repository around a removed worktree does not
+        // take its place.
+        for root in dir.ancestors() {
+            if root.join(".git").exists() {
+                return self.ask(root);
+            }
+            if let Some(main) = self.main_trees.get(root) {
+                return Path::new(main).exists().then(|| main.clone());
+            }
         }
-        let main = crate::git::worktrees(&root.to_string_lossy())
-            .ok()
-            .and_then(|trees| Some(trees.into_iter().next()?.path))
-            // A submodule's first entry is its git directory, inside the parent's
-            // `.git`; ask that directory for the working tree it belongs to.
-            .and_then(|main| match Path::new(&main).components().any(|c| c.as_os_str() == ".git") {
-                true => crate::git::worktree_root(&main),
-                false => Some(main),
-            });
-        self.0.insert(root.to_path_buf(), main.clone());
+        None
+    }
+
+    fn ask(&mut self, root: &Path) -> Option<String> {
+        if !self.asked.contains_key(root) {
+            let main = main_tree_from_git(root);
+            if let Some(main) = &main {
+                self.main_trees.insert(root.to_path_buf(), main.clone());
+            }
+            self.asked.insert(root.to_path_buf(), main);
+        }
+        let main = self.asked[root].clone();
+        self.failed |= main.is_none();
         main
     }
+}
+
+fn main_tree_from_git(root: &Path) -> Option<String> {
+    let main = crate::git::worktrees(&root.to_string_lossy())
+        .inspect_err(|e| {
+            eprintln!("session_registry: 저장소를 확인하지 못했습니다: {} ({e})", root.display())
+        })
+        .ok()?
+        .into_iter()
+        .next()?
+        .path;
+    // A submodule's first entry is its git directory, inside the parent's `.git`;
+    // ask that directory for the working tree it belongs to.
+    if Path::new(&main).components().any(|c| c.as_os_str() == ".git") {
+        return crate::git::worktree_root(&main);
+    }
+    Some(main)
 }
 
 #[cfg(test)]
@@ -353,6 +520,29 @@ mod tests {
         std::fs::write(base.join("sessions").join(format!("{pid}.json")), v.to_string()).unwrap();
     }
 
+    /// The record of tool call `call` having ended, in the CLI's shape: `is_error`
+    /// is there only when it failed or was rejected.
+    fn result(call: &str, failed: bool) -> String {
+        let mut block = serde_json::json!({ "type": "tool_result", "tool_use_id": call, "content": "ok" });
+        if failed {
+            block["is_error"] = true.into();
+        }
+        let rec = serde_json::json!({
+            "type": "user", "message": { "role": "user", "content": [block] },
+        });
+        format!("{rec}\n")
+    }
+
+    /// The record of the user having typed `text`.
+    fn prompt(text: &str) -> String {
+        format!("{}\n", serde_json::json!({ "type": "last-prompt", "lastPrompt": text }))
+    }
+
+    fn append(path: &Path, records: &str) {
+        use std::io::Write;
+        File::options().append(true).open(path).unwrap().write_all(records.as_bytes()).unwrap();
+    }
+
     /// A transcript in which the session used `tool` on `file` once.
     fn transcript(base: &Path, id: &str, tool: &str, file: &Path) {
         let dir = base.join("projects/-started-here");
@@ -366,7 +556,7 @@ mod tests {
                 { "type": "tool_use", "id": "t1", "name": tool, "input": { "file_path": file } }
             ] },
         });
-        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{rec}\n")).unwrap();
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{rec}\n{}", result("t1", false))).unwrap();
     }
 
     /// A transcript at `path` that edited each file at 09:`minute` UTC, in order.
@@ -388,18 +578,24 @@ mod tests {
             if let Some(a) = agent {
                 rec["agentId"] = a.into();
             }
-            body.push_str(&format!("{rec}\n"));
+            body.push_str(&format!("{rec}\n{}", result(&format!("t{minute}"), false)));
         }
         std::fs::write(path, body).unwrap();
-        let nine = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_798_448_400);
-        let last = std::time::Duration::from_secs(60 * files.last().unwrap().0);
-        std::fs::File::options().write(true).open(path).unwrap().set_modified(nine + last).unwrap();
+        last_written(path, files.last().unwrap().0);
     }
 
-    /// A subagent of session `id` that edited `file` at 09:`minute` UTC.
+    /// Set the file's mtime to 09:`minute` UTC.
+    fn last_written(path: &Path, minute: u64) {
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(1_798_448_400 + 60 * minute);
+        File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    /// A subagent of session `id` that edited `file` at 09:`minute` UTC. It went on
+    /// writing its report until 09:30, so its file is newer than its edit.
     fn subagent(base: &Path, id: &str, agent: &str, minute: u64, file: &Path) {
         let stem = base.join(format!("projects/-started-here/{id}/subagents/agent-{agent}"));
         edits(&stem.with_extension("jsonl"), id, Some(agent), &[(minute, file)]);
+        last_written(&stem.with_extension("jsonl"), 30);
         let meta = serde_json::json!({
             "agentType": "general-purpose", "description": "some work",
             "toolUseId": "toolu_1", "spawnDepth": 1, "finished": true,
@@ -434,7 +630,10 @@ mod tests {
     }
 
     fn list(base: &Path, is_alive: impl Fn(u32, Option<&str>) -> bool) -> Vec<RegisteredSession> {
-        let mut l = list_sessions(&base.join("sessions"), &base.join("projects"), is_alive);
+        let mut l = list_sessions(&base.join("sessions"), &base.join("projects"), |pid, start| {
+            Ok(is_alive(pid, start))
+        })
+        .unwrap();
         l.sort_by_key(|s| s.pid);
         l
     }
@@ -567,11 +766,132 @@ mod tests {
             .output()
             .unwrap();
         set_proc_start(&base, me, String::from_utf8(out.stdout).unwrap().trim());
-        assert_eq!(pids(&list(&base, is_session_process)), [me]);
+        assert_eq!(pids(&list(&base, |pid, start| is_session_process(pid, start).unwrap())), [me]);
 
         // The pid is running, but the session's process started at another time.
         set_proc_start(&base, me, "Thu Dec 24 06:26:39 2020");
-        assert_eq!(pids(&list(&base, is_session_process)), [] as [u32; 0]);
+        assert_eq!(pids(&list(&base, |pid, start| is_session_process(pid, start).unwrap())), [] as [u32; 0]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 워크플로가 띄운 서브에이전트가 더 나중에 고쳤으면 그 저장소의 테이블에 앉는다
+    #[test]
+    fn a_session_whose_workflow_subagent_edited_later_sits_at_that_repository() {
+        let base = temp("workflow");
+        let (own, delegated) = (base.join("own"), base.join("delegated"));
+        repo(&own);
+        repo(&delegated);
+        session_file(&base, 101, A, None);
+        let main = base.join(format!("projects/-started-here/{A}.jsonl"));
+        edits(&main, A, None, &[(10, &own.join("a.rs"))]);
+        subagent(&base, A, "a1", 20, &delegated.join("a.rs"));
+        let agents = main.with_extension("").join("subagents");
+        std::fs::create_dir_all(agents.join("workflows/wf_1")).unwrap();
+        std::fs::rename(agents.join("agent-a1.jsonl"), agents.join("workflows/wf_1/agent-a1.jsonl")).unwrap();
+
+        assert_eq!(list(&base, |_, _| true)[0].repo, delegated.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 확인하지 못한 것은 오류이고, 세션이 없는 것과 다르다
+    #[test]
+    fn failing_to_check_is_an_error_not_an_empty_list() {
+        let base = temp("unchecked");
+        session_file(&base, 101, A, None);
+        let sessions = base.join("sessions");
+        let at = |dir: &Path| list_sessions(dir, &base.join("projects"), |_, _| Ok(true));
+
+        assert!(at(&sessions.join("101.json")).is_err(), "a folder that cannot be read");
+        assert!(at(&base.join("absent")).unwrap().is_empty(), "the CLI has never run");
+        let unchecked = list_sessions(&sessions, &base, |_, _| Err(io::Error::other("no ps")));
+        assert!(unchecked.is_err(), "a process that cannot be checked");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 거부되었거나 아직 끝나지 않은 수정은 고친 것으로 치지 않는다
+    #[test]
+    fn an_edit_that_was_rejected_or_is_still_waiting_does_not_count() {
+        let base = temp("rejected");
+        let (done, tried) = (base.join("done"), base.join("tried"));
+        repo(&done);
+        repo(&tried);
+        for (pid, id, answer) in [(101, A, result("t20", true)), (102, B, String::new())] {
+            session_file(&base, pid, id, None);
+            let main = base.join(format!("projects/-started-here/{id}.jsonl"));
+            edits(&main, id, None, &[(10, &done.join("a.rs")), (20, &tried.join("a.rs"))]);
+            let body = std::fs::read_to_string(&main).unwrap();
+            std::fs::write(&main, body.replace(&result("t20", false), &answer)).unwrap();
+        }
+
+        let l = list(&base, |_, _| true);
+        assert_eq!(l.iter().map(|s| Path::new(&s.repo)).collect::<Vec<_>>(), [&done, &done]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// worktree의 폴더를 지워도 그 세션은 원래 저장소의 테이블에 남는다
+    #[test]
+    fn a_session_in_a_removed_worktree_stays_at_the_original_repository() {
+        let base = temp("removed");
+        let (earlier, original, outer) = (base.join("earlier"), base.join("original"), base.join("outer"));
+        let worktree = outer.join("feature");
+        for dir in [&earlier, &original, &outer] {
+            repo(dir);
+        }
+        git(&original, &["worktree", "add", "-q", "-b", "feature", worktree.to_str().unwrap()]);
+        // A edited in the worktree last. B was started in it and edited nothing.
+        session_file(&base, 101, A, None);
+        let main = base.join(format!("projects/-started-here/{A}.jsonl"));
+        edits(&main, A, None, &[(10, &earlier.join("a.rs")), (20, &worktree.join("a.rs"))]);
+        session_file(&base, 102, B, None);
+        let b = base.join("sessions/102.json");
+        let started = std::fs::read_to_string(&b).unwrap().replace("started-here", "outer/feature");
+        std::fs::write(&b, started).unwrap();
+        let tables = || list(&base, |_, _| true).into_iter().map(|s| PathBuf::from(s.repo)).collect::<Vec<_>>();
+        assert_eq!(tables(), [original.clone(), original.clone()]);
+
+        std::fs::remove_dir_all(&worktree).unwrap();
+        assert_eq!(tables(), [original.clone(), original.clone()]);
+        append(&main, &result("later", false));
+        assert_eq!(tables(), [original.clone(), original.clone()], "read again after it grew");
+
+        // Another repository in the same place is what is there now.
+        repo(&worktree);
+        assert_eq!(tables(), [worktree.clone(), worktree.clone()]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 작업 요약은 그 세션에 마지막으로 입력한 글이다
+    #[test]
+    fn the_work_summary_is_what_was_last_typed_into_the_session() {
+        let base = temp("prompt");
+        session_file(&base, 101, A, None);
+        let main = base.join(format!("projects/-started-here/{A}.jsonl"));
+        edits(&main, A, None, &[(10, &base.join("a.rs"))]);
+        append(&main, &(prompt("처음 글") + &prompt("다음 글")));
+        assert_eq!(list(&base, |_, _| true)[0].last_prompt.as_deref(), Some("다음 글"));
+
+        append(&main, &prompt("새 글"));
+        assert_eq!(list(&base, |_, _| true)[0].last_prompt.as_deref(), Some("새 글"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 마지막 수정 뒤에 긴 기록이 쌓여도 그 저장소의 테이블에 앉는다
+    #[test]
+    fn a_session_sits_at_its_last_edit_however_much_was_written_after_it() {
+        let base = temp("long");
+        let edited = base.join("edited");
+        repo(&edited);
+        session_file(&base, 101, A, None);
+        let main = base.join(format!("projects/-started-here/{A}.jsonl"));
+        edits(&main, A, None, &[(10, &edited.join("a.rs"))]);
+        // One line over several pieces, whose three-byte letters do not line up with
+        // the pieces, then short lines over several more.
+        let long = "가나다 ".repeat(CHUNK as usize / 4);
+        append(&main, &(prompt(&long) + &result("later", false).repeat(CHUNK as usize / 32)));
+
+        let l = list(&base, |_, _| true);
+        assert_eq!(l[0].repo, edited.to_string_lossy());
+        assert!(l[0].last_prompt.as_ref() == Some(&long), "the long line is read whole");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

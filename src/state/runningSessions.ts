@@ -9,7 +9,8 @@ export interface RunningSession {
   /** CLI가 적은 상태 원문. 지금까지 본 값은 `idle`·`busy`·`waiting`·`shell`이고,
    * 시작 직후에는 null이다. 모르는 값이 올 수 있다. */
   status: string | null;
-  /** 사용자가 마지막으로 입력한 글. 없으면 null. */
+  /** 사용자가 마지막으로 입력한 글의 원문. 여러 줄일 수 있다 — 한 줄로 줄이는
+   * 것은 화면이 한다. 없으면 null. */
   last_prompt: string | null;
   /** 세션이 시작된 디렉토리. */
   cwd: string;

@@ -13,6 +13,7 @@
 //! [`find_session_jsonl`] until it returns `Some`, then tail that fixed path
 //! (see [`crate::jsonl::SessionTail`]).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,47 @@ pub fn find_session_jsonl(projects_root: &Path, session_id: &str) -> io::Result<
         }
     }
     Ok(None)
+}
+
+/// 서브에이전트 전사의 위치 — `subagents/agent-<id>.jsonl`, 그리고 워크플로가 띄운
+/// 것은 `subagents/workflows/<wf>/agent-<id>.jsonl`(실측: meta 6,129개 중 214개).
+///
+/// 폴더가 **없으면** 그런 기록이 없는 것이다(빈 맵). 폴더나 그 항목을 **읽지
+/// 못하면** 오류다 — 빈 맵으로 두면 그 턴의 서브에이전트 수정이 소리 없이 빠진다.
+pub fn agent_transcripts(
+    sub_dir: &Path,
+) -> io::Result<BTreeMap<String, PathBuf>> {
+    fn scan(
+        dir: &Path,
+        out: &mut BTreeMap<String, PathBuf>,
+        workflows: bool,
+    ) -> io::Result<()> {
+        let entries = match fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let f = entry?.path();
+            let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
+            if workflows && name == "workflows" && f.is_dir() {
+                for wf in fs::read_dir(&f)? {
+                    let wf = wf?.path();
+                    if wf.is_dir() {
+                        scan(&wf, out, false)?;
+                    }
+                }
+                continue;
+            }
+            if let Some(aid) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl")) {
+                out.entry(aid.to_string()).or_insert(f);
+            }
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    scan(sub_dir, &mut out, true)?;
+    Ok(out)
 }
 
 #[cfg(test)]
