@@ -204,16 +204,12 @@ fn collect_marked_folders(root: &Path, canon: &str) -> Vec<MarkedFolder> {
 pub fn graph_open_path(app: AppHandle, path: String) -> Result<(), AppError> {
     let root = super::archive::archive_root(&app)?;
     let target = contained_target(&root, &path)?;
-    std::process::Command::new("xdg-open")
-        .arg(&target)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| AppError::new("시스템 뷰어를 열 수 없습니다"))
+    crate::system_open(&target).map_err(|_| AppError::new("시스템 뷰어를 열 수 없습니다"))
 }
 
 /// Canonicalize `path` and confirm it lives under `root` (also canonicalized).
 /// Pure (no `AppHandle`, no spawn) so the containment gate is unit-testable
-/// independently of the actual `xdg-open`.
+/// independently of the actual system opener (`open` / `xdg-open`).
 fn contained_target(root: &Path, path: &str) -> Result<PathBuf, AppError> {
     // 봉쇄 알고리즘은 core::pathguard 단일 출처(P4) — 문구만 도메인 소유.
     use core_lib::pathguard::ContainErr;
