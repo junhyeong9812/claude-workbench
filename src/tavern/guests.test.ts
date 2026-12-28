@@ -12,6 +12,7 @@ const session = (id: string, status: string | null, repo = "/work/shop"): Runnin
   cwd: repo,
   repo,
   remote: false,
+  subagents: [],
 });
 
 const guest = (guests: Guests, id: string): Guest => {

@@ -19,6 +19,21 @@ export interface RunningSession {
   repo: string;
   /** Remote Control로 연결되어 있다. */
   remote: boolean;
+  /** 이 세션이 부른 서브에이전트. */
+  subagents: Subagent[];
+}
+
+/** 세션이 부른 서브에이전트 하나. 같은 `agent_id`가 끝난 뒤에 다시 불려 `running`으로 돌아올 수 있다. */
+export interface Subagent {
+  agent_id: string;
+  /** 서브에이전트가 부른 것이면 부른 쪽의 `agent_id`, 세션이 직접 불렀으면 null. */
+  parent_agent_id: string | null;
+  /** 종류 원문(`general-purpose`·`explorer` 등). */
+  agent_type: string;
+  /** 부를 때 붙인 한 줄 설명. */
+  description: string;
+  /** `finished`만 일을 마친 것이다. `stopped`는 마치지 못하고 멈춘 것(중단·실패·끊긴 세션)이다. */
+  state: "running" | "finished" | "stopped";
 }
 
 /** 이 PC에서 도는 Claude 세션 전부. 조회에 실패하면 reject한다 — 빈 목록은
