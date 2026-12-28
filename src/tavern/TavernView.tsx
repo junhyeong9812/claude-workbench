@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { type RunningSession, watchRunningSessions } from "../state/runningSessions";
 import { errText } from "../utils/error";
-import { drawGuest } from "./cast/stage";
+import { drawGuest, drawPet, drawThread } from "./cast/stage";
 import { createGuests } from "./guests";
 import type { SeatCount } from "./layout";
+import { createPets } from "./pets";
 import { createTags, linesOf } from "./tags";
 import { startTavern, type Tavern } from "./tavern";
 
@@ -36,6 +37,8 @@ export function TavernView() {
     };
 
     const tags = createTags(layer);
+    // 펫은 열 때마다 새로 시작한다 — 화면을 떠난 사이에 끝난 일은 지나간 일이다
+    const pets = createPets(guests);
     let mouse: { x: number; y: number } | null = null;
     const point = (e: PointerEvent) => {
       const box = host.getBoundingClientRect();
@@ -56,7 +59,9 @@ export function TavernView() {
     try {
       tavern = startTavern(canvas, () => new Date(), {
         update(dt) {
-          if (seen) guests.update(dt);
+          if (!seen) return;
+          guests.update(dt);
+          pets.update(dt);
         },
         draw(batch, fx, time, frame) {
           const now = performance.now();
@@ -67,8 +72,10 @@ export function TavernView() {
           }
           lastFrame = now;
           if (!seen) return;
-          for (const g of guests.list()) drawGuest(batch, fx, g, time, calm.matches);
-          tags.follow(guests, frame, mouse);
+          const troop = pets.list();
+          for (const g of guests.list()) drawGuest(batch, fx, g, time, calm.matches, troop.find((p) => p.owner === g.id && p.stage === "check"));
+          for (const p of troop) drawPet(batch, fx, p, time, calm.matches);
+          for (const { g, p } of tags.follow(guests, pets, frame, mouse)) drawThread(batch, g, p, time, calm.matches);
         },
       });
     } catch (e) {
@@ -79,8 +86,11 @@ export function TavernView() {
     lastFrame = performance.now(); // 장면을 짓느라 걸린 시간은 끊긴 것이 아니다
     const watch = watchRunningSessions({
       read(sessions) {
-        if (!behind) guests.follow(sessions);
-        else if (!guests.catchUp(sessions, before)) {
+        if (!behind) {
+          guests.follow(sessions);
+          pets.follow(sessions);
+        } else if (guests.catchUp(sessions, before)) pets.catchUp(sessions);
+        else {
           before = sessions;
           return watch.refresh();
         }

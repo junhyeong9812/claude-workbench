@@ -1,5 +1,5 @@
-// 캐릭터의 물감. 장면에 이미 있는 색을 먼저 쓰고, 새 색은 살색 셋, 망토 네 가지(넷씩), 눈빛 하나뿐이다.
-import { BOTTLES, CLOTH, EYE, FIRE, GOLD, IRON, LEAF, PLASTER, SKIN, STONE, TIMBER, WOOD } from "../colors";
+// 캐릭터의 물감. 장면에 이미 있는 색을 먼저 쓰고, 새 색은 살색 셋, 망토 네 가지(넷씩), 여우의 털 하나, 눈빛 하나뿐이다.
+import { BOTTLES, CLOTH, EYE, FIRE, FOX, GOLD, IRON, LEAF, PLASTER, SKIN, STONE, TIMBER, WOOD } from "../colors";
 
 export const INK = TIMBER[0];
 
@@ -26,6 +26,7 @@ export const LETTERS: Record<string, [ramp: number[], step: number]> = {
   v: [BOTTLES[1], 0], V: [BOTTLES[1], 1], x: [BOTTLES[1], 2],
   a: [BOTTLES[3], 0], b: [BOTTLES[3], 1], c: [BOTTLES[3], 3],
   R: [CLOTH, 3], z: [CLOTH, 5],
+  A: [FOX, 0], B: [FOX, 1], C: [FOX, 2], D: [FOX, 3],
   // 불빛: 스스로 빛난다
   Y: [FIRE, 2], W: [FIRE, 3],
   f: [WOOD, 6], F: [WOOD, 8],

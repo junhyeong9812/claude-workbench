@@ -1,8 +1,10 @@
-import { boxOf, type Box } from "./cast/stage";
+import { boxOf, type Box, petBoxOf } from "./cast/stage";
 import { placeLabel } from "./cast/labels";
 import { type Cloak, CLOAKS, TABLE_CLOAKS } from "./colors";
-import type { RunningSession } from "../state/runningSessions";
+import type { RunningSession, Subagent } from "../state/runningSessions";
 import { type Guest, type Guests, markOf } from "./guests";
+import type { Pet, Pets } from "./pets";
+import { ROLE_NAMES, roleOf } from "./roles";
 import { STOOLS, TABLES, toScreen, VIEW } from "./layout";
 import type { Frame } from "./tavern";
 
@@ -58,14 +60,23 @@ function statesOf(session: RunningSession, mark: Guest["mark"]): string[] {
   return notes;
 }
 
-/** 낭독기가 읽을 세션마다의 한 줄: 프로젝트, 이름, 상태, 마지막 입력. */
+/** 펫이 맡은 일 한 줄. */
+const jobOf = (agent: Subagent) => oneLine(agent.description) || "맡은 일이 적혀 있지 않습니다";
+const STAGES: Record<Pet["stage"], string> = { out: "맡은 일을 하러 가는 중", work: "일하는 중", back: "결과를 가져오는 중", check: "점검받는 중", gone: "떠나는 중" };
+/** 주인의 설명과 낭독기의 목록에 적는 펫의 일의 수. */
+const JOBS_LISTED = 3;
+const listed = (jobs: string[]) => [...jobs.slice(0, JOBS_LISTED), ...(jobs.length > JOBS_LISTED ? [`외 ${jobs.length - JOBS_LISTED}`] : [])];
+
+/** 낭독기가 읽을 세션마다의 한 줄: 프로젝트, 이름, 상태, 마지막 입력, 도는 펫의 수와 맡은 일. */
 export function linesOf(sessions: RunningSession[]): string[] {
   const called = repoNames(sessions.map((s) => s.repo));
   return sessions.map((s) => {
     const mark = markOf(s.status);
     const doing = mark ? [] : [s.status === "busy" ? "일하는 중" : "쉬는 중"];
     const prompt = oneLine(s.last_prompt);
-    return [called.get(s.repo), nameOf(s), ...doing, ...statesOf(s, mark), prompt ? `마지막 입력: ${prompt}` : NO_PROMPT].join(", ");
+    const jobs = s.subagents.filter((a) => a.state === "running").map((a) => `${jobOf(a)}(${ROLE_NAMES[roleOf(a)]})`);
+    const pets = jobs.length ? [`펫 ${jobs.length}마리가 일하는 중: ${listed(jobs).join(", ")}`] : [];
+    return [called.get(s.repo), nameOf(s), ...doing, ...statesOf(s, mark), prompt ? `마지막 입력: ${prompt}` : NO_PROMPT, ...pets].join(", ");
   });
 }
 
@@ -111,12 +122,16 @@ class Tag {
 export function createTags(layer: HTMLElement) {
   const plates = PLATES.map(() => new Tag(layer, "tavern-tag tavern-plate"));
   const names = new Map<string, Tag>();
+  const owners = new Map<string, Tag>();
   const tip = new Tag(layer, "tavern-tag tavern-tip");
   let tipOf = "";
 
   return {
-    /** `mouse`는 `layer` 안의 자리(CSS px). 밖이면 null. */
-    follow(guests: Guests, frame: Frame, mouse: { x: number; y: number } | null) {
+    /**
+     * `mouse`는 `layer` 안의 자리(CSS px). 밖이면 null.
+     * 마우스를 올린 이와 이을 짝을 돌려준다: 주인이면 그의 펫 모두, 펫이면 그 주인.
+     */
+    follow(guests: Guests, pets: Pets, frame: Frame, mouse: { x: number; y: number } | null): { g: Guest; p: Pet }[] {
       const css = (b: Box): Box => ({ x: frame.x + b.x * frame.scale, y: frame.y + b.y * frame.scale, w: b.w * frame.scale, h: b.h * frame.scale });
       const room: Box = { x: 2, y: 2, w: layer.clientWidth - 4, h: layer.clientHeight - 4 };
 
@@ -140,41 +155,74 @@ export function createTags(layer: HTMLElement) {
         labels.push(box);
       });
 
-      const shown = list.map((g) => ({ g, box: boxOf(g) }))
+      const sessions = new Map(guests.sessions().map((s) => [s.session_id, s]));
+      const troop = pets.list().filter((p) => p.stage !== "gone" && sessions.has(p.owner));
+      type Shown = { id: string; g?: Guest; p?: Pet; box: Box };
+      const shown = [...list.map((g): Shown => ({ id: g.id, g, box: boxOf(g) })), ...troop.map((p): Shown => ({ id: p.id, p, box: petBoxOf(p) }))]
         .filter(({ box: b }) => b.x + b.w / 2 > 0 && b.x + b.w / 2 < VIEW.w && b.y + b.h * 0.7 < VIEW.h)
-        .map(({ g, box }) => ({ g, box: css(box) }));
+        .map((s) => ({ ...s, box: css(s.box) }));
       // 겹쳐 있으면 더 앞(아래)에 선 이
       const over = mouse && shown.filter(({ box: b }) => mouse.x > b.x && mouse.x < b.x + b.w && mouse.y > b.y && mouse.y < b.y + b.h)
-        .reduce<(typeof shown)[number] | null>((p, q) => (p && p.box.y + p.box.h > q.box.y + q.box.h ? p : q), null);
+        .reduce<Shown | null>((p, q) => (p && p.box.y + p.box.h > q.box.y + q.box.h ? p : q), null);
       const tops = TOPS.map(css);
-      const others = (g: Guest) => shown.filter((o) => o.g !== g).map((o) => o.box);
+      const others = (id: string) => shown.filter((o) => o.id !== id).map((o) => o.box);
+      const tagFor = (tags: Map<string, Tag>, id: string, className: string) => {
+        const tag = tags.get(id) ?? new Tag(layer, `tavern-tag ${className}`);
+        tags.set(id, tag);
+        return tag;
+      };
+      const drop = (tags: Map<string, Tag>, kept: Set<string>) => {
+        for (const [id, tag] of tags)
+          if (!kept.has(id)) {
+            tag.remove();
+            tags.delete(id);
+          }
+      };
 
+      // 펫의 주인 이름은 늘 펫 바로 아래에 있고, 모험가의 이름이 비켜 간다
+      const owned = new Set<string>();
+      for (const { p, box } of shown) {
+        if (!p) continue;
+        owned.add(p.id);
+        const tag = tagFor(owners, p.id, "tavern-owner");
+        const { w, h } = tag.write([nameOf(sessions.get(p.owner)!)], p.cloak);
+        const at = { x: Math.max(room.x, Math.min(room.x + room.w - w, box.x + (box.w - w) / 2)), y: Math.min(room.y + room.h - h, box.y + box.h), w, h };
+        tag.move(at);
+        labels.push(at);
+      }
+      drop(owners, owned);
+
+      const masters = new Set(troop.map((p) => p.owner));
       const named = new Set<string>();
       for (const { g, box } of shown) {
-        if (g.mark !== "!" || g === over?.g) continue;
+        if (!g || (g.mark !== "!" && !masters.has(g.id)) || g === over?.g) continue;
         named.add(g.id);
-        let tag = names.get(g.id);
-        if (!tag) names.set(g.id, (tag = new Tag(layer, "tavern-tag tavern-name")));
-        const at = placeLabel(box, tag.write([nameOf(g.session)], g.cloak), tag.spot, { room, others: others(g), labels, tops });
+        const tag = tagFor(names, g.id, "tavern-name");
+        const at = placeLabel(box, tag.write([nameOf(g.session)], g.cloak), tag.spot, { room, others: others(g.id), labels, tops });
         tag.spot = at.spot;
         tag.move(at.box);
         labels.push(at.box);
       }
-      for (const [id, tag] of names)
-        if (!named.has(id)) {
-          tag.remove();
-          names.delete(id);
-        }
+      drop(names, named);
 
       if (!over) {
         tipOf = "";
-        return tip.hide();
+        tip.hide();
+        return [];
       }
-      if (tipOf !== over.g.id) tip.spot = -1;
-      tipOf = over.g.id;
-      const at = placeLabel(over.box, tip.write([nameOf(over.g.session), ...notesOf(over.g, called.get(over.g.session.repo)!)], over.g.cloak), tip.spot, { room, others: others(over.g), labels, tops: [] }, 6);
+      const { id, g, p, box } = over;
+      if (tipOf !== id) tip.spot = -1;
+      tipOf = id;
+      const mine = g ? troop.filter((o) => o.owner === g.id) : [];
+      const lines = g
+        ? [nameOf(g.session), ...notesOf(g, called.get(g.session.repo)!), ...(mine.length ? [`펫 ${mine.length}마리`, ...listed(mine.map((o) => `· ${jobOf(o.agent)}`))] : [])]
+        : [jobOf(p!.agent), `${nameOf(sessions.get(p!.owner)!)}의 펫`, `${ROLE_NAMES[p!.role]} · ${STAGES[p!.stage]}`];
+      const at = placeLabel(box, tip.write(lines, (g ?? p!).cloak), tip.spot, { room, others: others(id), labels, tops: [] }, 6);
       tip.spot = at.spot;
       tip.move(at.box);
+      if (g) return mine.map((p) => ({ g, p }));
+      const owner = list.find((o) => o.id === p!.owner);
+      return owner ? [{ g: owner, p: p! }] : [];
     },
   };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunningSession, Subagent } from "../state/runningSessions";
 import { createGuests } from "./guests";
+import { TABLES, toScreen } from "./layout";
 import { createPets, type Pet } from "./pets";
 
 const session = (id: string, status: string, subagents: Subagent[]): RunningSession => ({
@@ -17,7 +18,6 @@ const session = (id: string, status: string, subagents: Subagent[]): RunningSess
 
 const agent = (id: string, state: Subagent["state"]): Subagent => ({
   agent_id: id,
-  parent_agent_id: null,
   agent_type: "general-purpose",
   description: id,
   state,
@@ -131,5 +131,62 @@ describe("주점의 펫", () => {
       read(as("finished"), TRIP, ({ stage }) => seen.add(stage));
       expect([...seen]).toContain("check");
     }
+  });
+
+  it("주인이 걷고 있거나 의자가 없어도 결과를 가져와 점검받는다", () => {
+    for (const status of ["busy", "idle"]) {
+      const { guests, pets, read } = openTavern();
+      // 의자 여덟이 먼저 온 세션으로 차 있다
+      const before = Array.from({ length: 8 }, (_, i) => ({ ...session(`g${i}`, "idle", []), repo: "/work/s" }));
+      const as = (state: Subagent["state"]) => [...before, session("s", status, [agent("job", state)])];
+      read(as("running"), TRIP);
+      expect(guests.list().some((g) => g.id === "s")).toBe(status === "busy");
+      const seen = new Set<Pet["stage"]>();
+      read(as("finished"), TRIP * 2, ({ stage, at }) => {
+        // 주인의 곁이고, 주인이 보이지 않으면 그 프로젝트의 테이블 곁이다
+        const by = guests.list().find((g) => g.id === "s")?.at ?? TABLES[0];
+        if (Math.hypot(at.a - by.a, at.b - by.b) < 10) seen.add(stage);
+      });
+      expect({ status, checked: seen.has("check"), left: pets.list().length }).toEqual({ status, checked: true, left: 0 });
+    }
+  });
+
+  it("주인이 떠나면 펫도 떠난다", () => {
+    const { pets, read } = openTavern();
+    read([session("s", "busy", [agent("job", "running")])], TRIP);
+    // 한 번 빠진 것은 읽다 놓친 것일 수 있다
+    read([], 1);
+    expect(pets.list()).toHaveLength(1);
+    read([], 1);
+    expect(pets.list()).toEqual([]);
+  });
+
+  it("일하는 펫은 길에 서지 않고, 보이는 자리를 세션끼리 나눠 쓴다", () => {
+    const { pets, read } = openTavern();
+    const owners = ["s", "t", "u"];
+    read(owners.map((o) => session(o, "busy", Array.from({ length: 10 }, (_, i) => agent(`${o}${i}`, "running")))), TRIP * 2);
+    expect(pets.list().map((p) => p.stage)).toEqual(Array(30).fill("work"));
+    const shown = pets.list().filter(({ at }) => toScreen(at.a, at.b).x > 0);
+    expect(new Set(shown.map((p) => p.owner))).toEqual(new Set(owners));
+    const seen = shown.map((p) => p.at);
+    expect(seen).toHaveLength(8);
+    expect(new Set(seen.map(({ a, b }) => `${a} ${b}`)).size).toBe(8);
+    expect(seen.filter(({ a }) => a > 36)).toEqual([]);
+  });
+
+  it("가려졌다 돌아오면 도는 펫은 이미 일하고 있고, 그사이 끝난 펫은 몰려오지 않는다", () => {
+    const { guests, pets, read } = openTavern();
+    const ids = Array.from({ length: 12 }, (_, i) => `p${i}`);
+    read([session("s", "idle", ids.map((id) => agent(id, "running")))], TRIP);
+    const now = [session("s", "idle", [...ids.map((id) => agent(id, "finished")), agent("new", "running")])];
+    guests.catchUp(now);
+    pets.catchUp(now);
+    expect(pets.list().find((p) => p.id === "new")?.stage).toBe("work");
+    const back = new Set<string>();
+    read(now, TRIP, ({ id, stage }) => {
+      if (stage === "back") back.add(id);
+    });
+    expect(back.size).toBe(3);
+    expect(pets.list().map((p) => p.id)).toEqual(["new"]);
   });
 });

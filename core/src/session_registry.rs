@@ -52,8 +52,6 @@ pub struct RegisteredSession {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Subagent {
     pub agent_id: String,
-    /// The subagent that called it. `None` when the session itself did.
-    pub parent_agent_id: Option<String>,
     /// Its kind, verbatim (`general-purpose`·`explorer`·…).
     pub agent_type: String,
     /// The one-line description given with the call.
@@ -162,16 +160,18 @@ pub fn list_sessions(
     }
 
     let mut remembered = REMEMBERED.lock().unwrap_or_else(|e| e.into_inner());
-    let Remembered { transcripts: before, main_trees } = std::mem::take(&mut *remembered);
+    let Remembered { transcripts, metas, main_trees } = std::mem::take(&mut *remembered);
     let mut reader = Reader {
-        before,
+        before: transcripts,
         now: Transcripts::new(),
+        metas_before: metas,
+        metas: Metas::new(),
         repos: Repos { main_trees, ..Repos::default() },
     };
     let sessions = running
         .into_iter()
         .map(|s| {
-            let work = last_work(projects_root, &s, &mut reader);
+            let (work, subagents) = read_records(projects_root, &s, &mut reader);
             RegisteredSession {
                 pid: s.pid,
                 session_id: s.session_id,
@@ -185,19 +185,33 @@ pub fn list_sessions(
                     .unwrap_or_else(|| s.cwd.clone()),
                 cwd: s.cwd,
                 remote: s.bridge_session_id.is_some(),
-                subagents: Vec::new(),
+                subagents,
             }
         })
         .collect();
-    let mut transcripts = reader.now;
+    let (mut transcripts, mut metas) = (reader.now, reader.metas);
     // What was read under another root is not this call's to forget.
     transcripts.extend(reader.before.into_iter().filter(|(path, _)| !path.starts_with(projects_root)));
-    *remembered = Remembered { transcripts, main_trees: reader.repos.main_trees };
+    metas.extend(reader.metas_before.into_iter().filter(|(path, _)| !path.starts_with(projects_root)));
+    *remembered = Remembered { transcripts, metas, main_trees: reader.repos.main_trees };
     Ok(sessions)
 }
 
 /// Transcript → its size and mtime when it was read, and what was found in it.
 type Transcripts = HashMap<PathBuf, (u64, SystemTime, Work)>;
+
+/// Subagent's meta file → its size and mtime when it was read, and what it said.
+type Metas = HashMap<PathBuf, (u64, SystemTime, AgentMeta)>;
+
+/// The fields we use of `agent-<id>.meta.json`. The CLI writes it anew, without
+/// `finished`, when the subagent is called again.
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct AgentMeta {
+    agent_type: String,
+    description: String,
+    finished: bool,
+}
 
 /// What is kept between calls, until the app ends.
 #[derive(Default)]
@@ -206,6 +220,8 @@ struct Remembered {
     /// Only the files the last call for each projects root needed, so it does not
     /// grow with the history.
     transcripts: Transcripts,
+    /// The same for the meta files: a session may have had over a thousand subagents.
+    metas: Metas,
     main_trees: HashMap<PathBuf, String>,
 }
 
@@ -215,6 +231,8 @@ static REMEMBERED: LazyLock<Mutex<Remembered>> = LazyLock::new(Mutex::default);
 struct Reader {
     before: Transcripts,
     now: Transcripts,
+    metas_before: Metas,
+    metas: Metas,
     repos: Repos,
 }
 
@@ -235,22 +253,23 @@ struct Work {
     edit: Option<Edit>,
 }
 
-/// The session's last prompt, and the last edit by it or any of its subagents.
+/// The session's last prompt, the last edit by it or any of its subagents, and those
+/// subagents.
 ///
 /// 단순화: 바뀌지 않은 기록은 기억한 결과를 쓰고, 바뀐 기록은 끝에서부터 마지막
 /// 수정까지 다시 읽는다. 저장소의 파일을 고친 적이 없는 세션은 계속 커지는 기록을 부를
 /// 때마다 전부 읽는다 — 그 때문에 한 번 부르는 데 200ms를 넘으면 늘어난 부분만 읽는다.
-fn last_work(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> Work {
+fn read_records(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> (Work, Vec<Subagent>) {
     if !crate::snapshot::is_safe_uuid(&s.session_id) {
-        return Work::default();
+        return Default::default();
     }
     let main = match find_session_jsonl(projects_root, &s.session_id) {
         Ok(Some(main)) => main,
         // The transcript appears only after the first turn.
-        Ok(None) => return Work::default(),
+        Ok(None) => return Default::default(),
         Err(e) => {
             eprintln!("session_registry: 기록을 찾지 못했습니다: {} ({e})", s.session_id);
-            return Work::default();
+            return Default::default();
         }
     };
     let cwd = Path::new(&s.cwd);
@@ -260,10 +279,32 @@ fn last_work(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> Work
         eprintln!("session_registry: 서브에이전트 기록을 찾지 못했습니다: {} ({e})", s.session_id);
         Default::default()
     });
-    let mut agents: Vec<(i64, PathBuf)> =
-        agents.into_values().filter_map(|path| Some((modified_ms(&path)?, path))).collect();
-    agents.sort_by(|a, b| b.0.cmp(&a.0));
-    for (modified, path) in agents {
+    let mut agents: Vec<(i64, String, PathBuf)> =
+        agents.into_iter().filter_map(|(id, path)| Some((modified_ms(&path)?, id, path))).collect();
+    agents.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+    let started = s.proc_start.as_deref().and_then(proc_start_ms);
+    let subagents = agents
+        .iter()
+        .filter_map(|(modified, id, path)| {
+            // Without a meta file that can be read, nothing says what it is. One caught
+            // half-written is whole again on the next call.
+            let meta = reader.meta(&path.with_file_name(format!("agent-{id}.meta.json")))?;
+            let state = if meta.finished {
+                SubagentState::Finished
+            } else if started.is_some_and(|at| *modified < at) || ended_early(path) {
+                SubagentState::Stopped
+            } else {
+                SubagentState::Running
+            };
+            Some(Subagent {
+                agent_id: id.clone(),
+                agent_type: meta.agent_type,
+                description: meta.description,
+                state,
+            })
+        })
+        .collect();
+    for (modified, _, path) in agents {
         let last = work.edit.as_ref().map(|e| e.at_ms);
         // Nothing in this file, or in the older ones after it, can be later.
         if last.is_some_and(|at| modified < at) {
@@ -274,7 +315,38 @@ fn last_work(projects_root: &Path, s: &SessionFile, reader: &mut Reader) -> Work
             work.edit = edit;
         }
     }
-    work
+    (work, subagents)
+}
+
+/// The session file's `procStart` (`Mon Dec 28 08:45:11 2026`, UTC).
+fn proc_start_ms(start: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let [_, month, day, time, year] = start.split_whitespace().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let month = MONTHS.iter().position(|m| *m == month)? + 1;
+    parse_rfc3339_ms(&format!("{year}-{month:02}-{day:0>2}T{time}Z"))
+}
+
+/// Does the transcript of a subagent that is not finished end with it being
+/// interrupted, or failing? A subagent that is only silent is still running: it
+/// writes nothing while its command runs.
+fn ended_early(path: &Path) -> bool {
+    let mut ended = false;
+    let read = File::open(path).and_then(|mut file| {
+        lines_from_end(&mut file, |line| {
+            let last: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+            let text = last["message"]["content"][0]["text"].as_str().unwrap_or_default();
+            ended = last["isApiErrorMessage"] == true
+                || (last["type"] == "user" && text.starts_with("[Request interrupted by user"));
+            ControlFlow::Break(())
+        })
+    });
+    if let Err(e) = read {
+        eprintln!("session_registry: 서브에이전트 기록을 읽지 못했습니다: {} ({e})", path.display());
+    }
+    ended
 }
 
 fn modified_ms(path: &Path) -> Option<i64> {
@@ -283,6 +355,19 @@ fn modified_ms(path: &Path) -> Option<i64> {
 }
 
 impl Reader {
+    /// `None` when there is no such file, or it cannot be read.
+    fn meta(&mut self, path: &Path) -> Option<AgentMeta> {
+        let stat = path.metadata().ok()?;
+        let (len, at) = (stat.len(), stat.modified().ok()?);
+        let known = self.metas_before.remove(path).filter(|(l, a, _)| (*l, *a) == (len, at));
+        let meta = match known {
+            Some((.., meta)) => meta,
+            None => serde_json::from_slice(&std::fs::read(path).ok()?).ok()?,
+        };
+        self.metas.insert(path.to_path_buf(), (len, at, meta.clone()));
+        Some(meta)
+    }
+
     /// The last edit in the transcript at `path` — and its last prompt, if
     /// `want_prompt`.
     fn work(&mut self, path: &Path, want_prompt: bool, cwd: &Path) -> Work {
@@ -1066,6 +1151,26 @@ mod tests {
                 ("works-again", Running),
             ])
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 설명 파일이 없거나 깨진 서브에이전트 하나가 나머지를 가리지 않는다
+    #[test]
+    fn a_broken_subagent_meta_does_not_hide_the_others() {
+        use SubagentState::Running;
+        let base = temp("agent-broken-meta");
+        session_file(&base, 101, A, None);
+        for id in ["broken", "gone", "works"] {
+            agent(&base, id, None, false, 50, &[calls_a_tool()]);
+        }
+        let meta = |id: &str| base.join(format!("projects/-started-here/{A}/subagents/agent-{id}.meta.json"));
+        std::fs::write(meta("broken"), "{\"agentType\":").unwrap();
+        std::fs::remove_file(meta("gone")).unwrap();
+        assert_eq!(states(&base), expected(&[("works", Running)]));
+
+        // Whole again on the next call.
+        agent(&base, "broken", None, false, 50, &[calls_a_tool()]);
+        assert_eq!(states(&base), expected(&[("broken", Running), ("works", Running)]));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

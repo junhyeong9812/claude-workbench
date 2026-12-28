@@ -11,7 +11,7 @@ export const JOBS: Job[] = ["mage", "knight", "archer", "dwarf", "bard", "cleric
 /** 보는 쪽: 칸의 a가 느는 쪽(앞 오른쪽), b가 느는 쪽(앞 왼쪽), a가 주는 쪽(뒤 왼쪽), b가 주는 쪽(뒤 오른쪽). */
 export type Facing = "a+" | "b+" | "a-" | "b-";
 export const isBack = (f: Facing) => f === "a-" || f === "b-";
-const isLeft = (f: Facing) => f === "b+" || f === "a-";
+export const isLeft = (f: Facing) => f === "b+" || f === "a-";
 
 export type Look = { job: Job; cloak: Cloak; hair: number };
 /** step은 걷기의 걸음(0–15, 1px에 하나), 서기와 앉기의 숨(0·1). rise는 앉고 일어서는 사이의 구부린 자세. mug는 잔의 높이(0 없음 · 1 가슴 · 2 입). armed면 활과 칼을 지닌다. */
@@ -25,13 +25,14 @@ export const WIDE = 24;
 /** 한 걸음은 가로 8px. 디딘 발은 몸이 나아간 만큼 뒤로 가서 바닥에 붙어 있다. */
 export const STRIDE = 16;
 const LIFT = [0, 1, 2, 2, 2, 1, 1, 0];
-/** 걸음 q에서 발이 몸 앞으로 나간 px와 들린 높이. 서로 반대인 두 발이 이 하나를 나눠 쓴다. */
-function footAt(q: number): { ahead: number; lift: number } {
-  const k = q % STRIDE;
-  return k < 8 ? { ahead: 4 - k, lift: 0 } : { ahead: k - 12, lift: LIFT[k - 8] };
+/** 걸음 q에서 발이 몸 앞으로 나간 px와 들린 높이. 서로 반대인 두 발이 이 하나를 나눠 쓴다. 발은 앞뒤로 reach px씩 나간다. */
+export function footAt(q: number, reach = 4): { ahead: number; lift: number } {
+  const half = reach * 2;
+  const k = q % (half * 2);
+  return k < half ? { ahead: reach - k, lift: 0 } : { ahead: k - half - reach, lift: LIFT[Math.floor(((k - half) * 8) / half)] };
 }
 /** 나아간 px만큼 화면에서 내려온 줄. 몸의 자리도 같은 셈으로 정해서 디딘 발이 떨리지 않는다. */
-const rowsDown = (q: number, ahead: number, up: boolean) => {
+export const rowsDown = (q: number, ahead: number, up: boolean) => {
   const s = up ? -q : q;
   return Math.floor((s + (up ? -ahead : ahead)) / 2) - Math.floor(s / 2);
 };

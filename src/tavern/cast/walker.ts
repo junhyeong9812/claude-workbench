@@ -41,7 +41,7 @@ export function wayThrough(points: Spot[]): Way {
 const GRID = 0.5;
 const COLS = LANES.back / GRID + 1;
 const ROWS = (ROAD_TURN - ROAD_END) / GRID + 1;
-const spotOf = (i: number): Spot => ({ a: (i % COLS) * GRID, b: Math.floor(i / COLS) * GRID + ROAD_END });
+export const spotOf = (i: number): Spot => ({ a: (i % COLS) * GRID, b: Math.floor(i / COLS) * GRID + ROAD_END });
 
 const apart = (p: Spot, q: Spot) => Math.hypot(p.a - q.a, p.b - q.b);
 export const steps = (p: Spot, q: Spot) => Math.abs(p.a - q.a) + Math.abs(p.b - q.b);
@@ -67,12 +67,13 @@ function distances(goal: number, floor: Floor): Int32Array {
   return far;
 }
 
-/** 길에서 걸어 닿을 수 있는 눈금. 테이블마다의 자리 수에 따라 막히는 곳이 다르다. */
+/** 길에서 걸어 닿을 수 있는 눈금. 테이블마다의 자리 수에 따라 막히는 곳이 다르다. `also`는 주점과 길 밖에서 더 걸을 수 있는 곳이다. */
 export type Floor = boolean[];
-export function floorWith(seats: SeatCount[]): Floor {
+export function floorWith(seats: SeatCount[], also: (p: Spot) => boolean = () => false): Floor {
   const sets = TABLES.map((t, i) => ({ center: t, ...tableSet(t, seats[i]) }));
   const chairs = [...STOOLS, ...sets.flatMap((s) => s.seats)];
   const free = (p: Spot) => {
+    if (also(p)) return true;
     if (p.a >= ROOM.a - 2) return p.a >= LANES.wait || (Math.abs(p.b - DOOR.b) <= DOOR.w / 2 - 0.5 && p.a <= LANES.wait);
     // 벽난로와 구석의 술통, 카운터는 이 네모 밖에 있다
     if (p.a < 4.5 || p.b < 5 || p.b > ROOM.b - 1) return false;
