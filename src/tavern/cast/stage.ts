@@ -5,7 +5,6 @@ import { toScreen } from "../layout";
 import { FLOOR_Z, slant } from "../paint";
 import { type Pet, PUFF, TAKE } from "../pets";
 import type { Batch, Fx } from "../pixelcore/gfx/renderer.js";
-import { speciesOf } from "../roles";
 import { drawAdventurer, isBack, type Pose, STRIDE, TALL, WIDE } from "./adventurer";
 import { Dots, type Paint, type Picture } from "./dots";
 import { INK } from "./inks";
@@ -139,10 +138,10 @@ function petPose(p: Pet, time: number, calm: boolean): PetPose {
   const step = calm ? 0 : Math.floor(time * 2 + Math.abs(p.at.b) * 0.7) % 4;
   return p.stage === "work" ? { ...WORK[p.role], step } : { act: "stand", step, cargo };
 }
-function pictureOfPet({ role, cloak, facing }: Pet, pose: PetPose): Picture {
-  const key = [speciesOf(role), cloak, facing, pose.act, pose.step, pose.cargo].join();
+function pictureOfPet({ species, cloak, facing }: Pet, pose: PetPose): Picture {
+  const key = [species, cloak, facing, pose.act, pose.step, pose.cargo].join();
   let picture = shelf.get(key);
-  if (!picture) shelf.set(key, (picture = petPicture(speciesOf(role), cloak, facing, pose)));
+  if (!picture) shelf.set(key, (picture = petPicture(species, cloak, facing, pose)));
   return picture;
 }
 
@@ -170,7 +169,7 @@ export function petBoxOf(p: Pet): Box {
   const { x, y } = screenOf(p);
   // 종이와 발자국은 발보다 아래에 있다
   const below = p.stage === "work" && p.role !== "build" ? 8 : 3;
-  const tall = PET_TALL[speciesOf(p.role)] + (p.stage === "out" || p.stage === "work" ? 0 : 6);
+  const tall = PET_TALL[p.species] + (p.stage === "out" || p.stage === "work" ? 0 : 6);
   return { x: x - 14, y: y - tall, w: 28, h: tall + below };
 }
 

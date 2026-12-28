@@ -1,10 +1,11 @@
 import type { RunningSession, Subagent } from "../state/runningSessions";
 import type { Facing } from "./cast/adventurer";
+import type { Species } from "./cast/pet";
 import { type Floor, floorWith, spotOf, type Way, wayTo } from "./cast/walker";
 import { type Cloak, TABLE_CLOAKS } from "./colors";
 import type { Guest, Guests } from "./guests";
 import { CELL, isPetLane, LANES, PET_AFAR, PET_SPOTS, PET_WAITS, type SeatCount, type Spot, STOOLS, TABLES, toScreen } from "./layout";
-import { type Role, roleOf } from "./roles";
+import { type Role, roleOf, speciesOf } from "./roles";
 
 /** 주점의 펫 하나 — 서브에이전트 하나. */
 export interface Pet {
@@ -25,6 +26,8 @@ export interface Pet {
   /** 걸은 px. 발의 자리를 정한다. */
   step: number;
   role: Role;
+  /** 그림으로 나오는 동물. */
+  species: Species;
   /** 주인의 망토와 같은 색. */
   cloak: Cloak;
 }
@@ -60,7 +63,7 @@ const MISSES = 2;
 const TRAIL = 3;
 const TRAIN = 3;
 
-interface Walker extends Pet {
+interface Walker extends Omit<Pet, "species"> {
   missed: number;
   /** 일하는 곳. 일하러 가지 않으면 null. */
   spot: Spot | null;
@@ -346,6 +349,6 @@ export function createPets(guests: Pick<Guests, "list" | "sessions" | "tables">)
         } else if (p.since >= PUFF) pets.delete(p.id);
       }
     },
-    list: () => all().map(({ id, owner, agent, at, stage, since, facing, walking, step, role, cloak }) => ({ id, owner, agent, at, stage, since, facing, walking, step, role, cloak })),
+    list: () => all().map(({ id, owner, agent, at, stage, since, facing, walking, step, role, cloak }) => ({ id, owner, agent, at, stage, since, facing, walking, step, role, species: speciesOf(role), cloak })),
   };
 }
