@@ -5,10 +5,10 @@ import { toScreen } from "../layout";
 import { FLOOR_Z, slant } from "../paint";
 import { type Pet, PUFF, TAKE } from "../pets";
 import type { Batch, Fx } from "../pixelcore/gfx/renderer.js";
-import { drawAdventurer, isBack, type Pose, STRIDE, TALL, WIDE } from "./adventurer";
+import { drawAdventurer, isBack, isLeft, type Pose, STRIDE, TALL, WIDE } from "./adventurer";
 import { Dots, type Paint, type Picture } from "./dots";
 import { INK } from "./inks";
-import { drawPet as petPicture, PET_STRIDE, PET_TALL, type PetPose } from "./pet";
+import { ANIMALS, drawPet as petPicture, type PetPose } from "./pet";
 
 const shelf = new Map<string, Picture>();
 export function pictureOf(g: Pick<Guest, "job" | "cloak" | "hair" | "facing">, pose: Pose): Picture {
@@ -132,7 +132,7 @@ export const WORK: Record<Pet["role"], Omit<PetPose, "step">> = { scout: { act: 
 /** `calm`이면 걸음만 남기고 제자리에서는 움직이지 않는다. */
 function petPose(p: Pet, time: number, calm: boolean): PetPose {
   const cargo = p.stage === "out" ? "scroll" : p.stage === "work" ? undefined : "parcel";
-  if (p.walking) return { act: "walk", step: Math.floor(p.step) % PET_STRIDE, cargo };
+  if (p.walking) return { act: "walk", step: Math.floor(p.step) % ANIMALS[p.species].stride, cargo };
   if (p.stage === "out") return { act: "take", step: calm ? 3 : Math.min(3, Math.floor((p.since / TAKE) * 4)) };
   // 다 같이 움직이지 않게 자리마다 어긋난다
   const step = calm ? 0 : Math.floor(time * 2 + Math.abs(p.at.b) * 0.7) % 4;
@@ -153,7 +153,7 @@ export function drawPet(batch: Batch, fx: Fx, p: Pet, time: number, calm: boolea
     SHADOW.z = slant.floor.z - 1.2 / 255;
     fx.style(SHADOW);
     // 종이를 볼 때는 몸이 옆으로 비켜선다
-    const aside = pose.act !== "inspect" ? 0 : p.facing === "a+" || p.facing === "b-" ? -7 : 7;
+    const aside = pose.act !== "inspect" ? 0 : isLeft(p.facing) ? -ANIMALS[p.species].aside : ANIMALS[p.species].aside;
     fx.ellipse(x + 0.5 + aside, y - 0.5, 9, 4.5, 0x000000, 0.42);
   }
   if (!calm && (p.stage === "gone" || (p.stage === "out" && !p.walking)) && p.since < PUFF) puff(fx, x, y, p.since / PUFF);
@@ -169,7 +169,7 @@ export function petBoxOf(p: Pet): Box {
   const { x, y } = screenOf(p);
   // 종이와 발자국은 발보다 아래에 있다
   const below = p.stage === "work" && p.role !== "build" ? 8 : 3;
-  const tall = PET_TALL[p.species] + (p.stage === "out" || p.stage === "work" ? 0 : 6);
+  const tall = ANIMALS[p.species].tall + (p.stage === "out" || p.stage === "work" ? 0 : 6);
   return { x: x - 14, y: y - tall, w: 28, h: tall + below };
 }
 

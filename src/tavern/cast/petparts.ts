@@ -1,74 +1,66 @@
-// 펫이 함께 쓰는 것 — 동물 하나를 적는 꼴, 목도리와 눈과 발, 그리고 짐과 도구.
-// 동물은 몸과 짐을 두는 자리만 정하고, 짐과 도구는 여기서 한 번만 그린다.
-import { footAt, rowsDown } from "./adventurer";
-import type { Dots, Fill } from "./dots";
+// 펫 하나를 짐, 도구와 함께 찍는다. 동물은 몸과 짐을 두는 자리만 정하고, 짐과 도구는 여기서 한 번만 그린다.
+import type { Dots } from "./dots";
 
 /** 두루마리 = 받은 일, 꾸러미 = 가져온 결과, 널빤지 = 구현하며 나르는 짐. */
 export type Cargo = "scroll" | "parcel" | "planks";
-/** sniff = 발자국을 살핌, inspect = 종이를 펴 놓고 돋보기로 봄, take = 두루마리를 받음. step: 걷기는 1px에 하나(0–11), 그 밖은 0–3. */
+/** sniff = 발자국을 살핌, inspect = 종이를 펴 놓고 돋보기로 봄, take = 두루마리를 받음. step: 걷기는 나아간 px(0부터 그 동물의 stride - 1), 그 밖은 0–3. */
 export type PetPose = { act: "stand" | "walk" | "sniff" | "inspect" | "take"; step: number; cargo?: Cargo };
-/** 걸음의 길이: 앞뒤로 3px, 한 바퀴에 12px. */
-export const PET_STRIDE = 12;
 
-export type View = { back: boolean; act: PetPose["act"]; q: number; walking: boolean; cargo?: Cargo };
-export type Pen = { layer: () => Dots; put: (d: Dots, dx?: number, dy?: number) => void };
-/** 짐의 왼쪽 위 자리. behind: 몸보다 먼저 그려 뒤로 보낸다. */
-export type Hold = { x: number; y: number; behind?: boolean };
+/** q는 PetPose의 step이다. */
+export type View = { back: boolean; act: PetPose["act"]; q: number; walking: boolean; cargo?: Cargo; stride: number };
+/** 짐이 따라 움직이는 자리. */
+type Part = "head" | "neck";
+export type Pen = { layer: () => Dots; put: (d: Dots, dx?: number, dy?: number, part?: Part) => void };
+export type Move = { dx: number; dy: number };
+/** 짐의 왼쪽 위 자리. behind: 몸이나 머리보다 먼저 그려 뒤로 보낸다. on: 그 자리와 함께 움직인다(없으면 자리를 그대로 쓴다). */
+export type Hold = { x: number; y: number; behind?: "body" | "head"; on?: Part };
 export type Animal = {
+  /** 고르는 창에 보이는 이름. */
+  name: string;
   /** 바닥에서 머리 끝까지의 px. 이름표와 몸의 자리를 잡는 데 쓴다. */
   tall: number;
+  /** 걸음 한 바퀴의 px. 4의 배수다. */
+  stride: number;
+  /** 종이를 볼 때 도구에서 비켜선 px. 그림자도 함께 옮긴다. */
+  aside: number;
   hold(v: View): Record<Cargo, Hold>;
   body(pen: Pen, v: View): void;
-  /** 짐이나 돋보기를 쥔 손. 앞모습에서는 짐 위에, 뒷모습에서는 몸 뒤에 그린다. */
-  hands?(pen: Pen, v: View): void;
+  /** 짐이나 돋보기를 쥔 손. 앞모습에서는 짐 위에, 뒷모습에서는 몸 뒤에 그린다. neck: 목이 옮겨 간 px. */
+  hands?(pen: Pen, v: View, neck: Move): void;
+  /** 받는 두루마리가 얼굴 앞을 가로지르지 않고 옆으로 내려온다. */
+  beside?: boolean;
 };
 
 /** 동물 하나를 짐과 함께 찍는다. 앞모습: 바닥 → 몸 → 짐 → 손. 뒷모습: 바닥 → 짐 → 손 → 몸. */
 export function drawAnimal(animal: Animal, pen: Pen, v: View) {
-  const spots = animal.hold(v);
+  const body: (Move & { d: Dots; part?: Part })[] = [];
+  animal.body({ layer: pen.layer, put: (d, dx = 0, dy = 0, part) => void body.push({ d, dx, dy, part }) }, v);
+  const moveOf = (part?: Part): Move => body.find((s) => part && s.part === part) ?? { dx: 0, dy: 0 };
+  const holds = animal.hold(v);
+  const spotOf = (cargo: Cargo) => { const { x, y, on } = holds[cargo], { dx, dy } = moveOf(on); return { x: x + dx, y: y + dy }; };
   // 받기의 마지막 장면은 이미 손에 든 두루마리다
   const caught = v.act === "take" && v.q % 4 === 3;
   const cargo = v.act !== "take" ? v.cargo : caught ? "scroll" : undefined;
-  const load = (behind: boolean) => { if (cargo && !!spots[cargo].behind === behind) LOADS[cargo](pen, spots[cargo]); };
+  const load = (behind?: Hold["behind"]) => { if (cargo && holds[cargo].behind === behind) LOADS[cargo](pen, spotOf(cargo)); };
   const read = () => { paper(pen, v.back); lens(pen, v, !!animal.hands); };
   if (v.act === "sniff") prints(pen, v.back);
   if (v.act === "inspect" && v.back) read();
-  load(true);
-  if (v.back) animal.hands?.(pen, v);
-  animal.body(pen, v);
+  load("body");
+  if (v.back) animal.hands?.(pen, v, moveOf("neck"));
+  const face = body.findIndex((s) => s.part);
+  body.forEach((s, i) => { if (i === face) load("head"); pen.put(s.d, s.dx, s.dy); });
   if (v.act === "inspect" && !v.back) read();
   if (v.act === "take" && !caught) {
     // 주인의 손 높이에서 두루마리를 드는 자리까지 내려온다
-    const t = [0, 0.3, 0.65][v.q % 4], [x, y] = [12, v.back ? -34 : -31];
-    LOADS.scroll(pen, { x: Math.round(x + (spots.scroll.x - x) * t), y: Math.round(y + (spots.scroll.y - y) * t) });
+    const t = [0, 0.3, 0.65][v.q % 4], [x, y] = [12, v.back ? -34 : -31], to = spotOf("scroll");
+    LOADS.scroll(pen, { x: animal.beside ? x : Math.round(x + (to.x - x) * t), y: Math.round(y + (to.y - y) * t) });
   }
-  load(false);
-  if (!v.back) animal.hands?.(pen, v);
-}
-
-// ── 몸
-export const SCARF: Fill = (u) => (u < 0.2 ? "2" : u > 0.58 ? "4" : "3");
-/** 왼쪽 그늘, 가운데, 오른쪽 빛. */
-export const tones = (dark: string, mid: string, light: string): Fill => (u, v) => (u < 0.24 ? dark : u > 0.5 && u < 0.85 && v < 0.55 ? light : mid);
-export const eyes = (d: Dots, x1: number, x2: number, y: number, h = 3) => { for (const x of [x1, x2]) d.rect(x, y, 2, h, "K").rect(x + 1, y, 1, 1, "e"); };
-
-/** 걸음 q에서 발 하나가 제자리에서 옮겨 간 px. 디딘 발은 바닥에 붙어 있고, 뜬 발은 앞으로 간다. */
-export function stepAt(q: number, phase: number, back: boolean) {
-  const { ahead, lift } = footAt(q + phase, PET_STRIDE / 4);
-  return { x: ahead, y: rowsDown(q, ahead, back) - lift, down: (q + phase) % PET_STRIDE < PET_STRIDE / 2 };
-}
-export type Foot = { x: number; y: number; phase: number; far: boolean };
-/** 몸에 붙은 자리(y - h)에서 발까지 이어진 다리. 먼 발부터 적는다. */
-export function feet({ layer, put }: Pen, v: View, spots: Foot[], w: number, h: number, near: string, far: string, dx = 0) {
-  for (const f of spots) {
-    const at = v.walking ? stepAt(v.q, f.phase, v.back) : { x: 0, y: 0 };
-    const ch = f.far ? far : near;
-    put(layer().line(f.x + (w - 1) / 2, f.y - h, f.x + at.x + (w - 1) / 2, f.y + at.y - 2, ch, w).rect(f.x + at.x, f.y + at.y - 2, w, 2, ch), dx);
-  }
+  load();
+  if (!v.back) animal.hands?.(pen, v, moveOf("neck"));
 }
 
 // ── 짐
-const LOADS: Record<Cargo, (pen: Pen, at: Hold) => void> = {
+const LOADS: Record<Cargo, (pen: Pen, at: { x: number; y: number }) => void> = {
   scroll: ({ layer, put }, { x, y }) => put(layer().rect(x + 1, y, 11, 4, "q").rect(x + 1, y + 3, 11, 1, "P").rect(x, y - 1, 2, 6, "k").rect(x + 11, y - 1, 2, 6, "k").rect(x + 5, y, 3, 4, "z").rect(x + 6, y + 1, 1, 2, "R")),
   /** 끈은 주인의 색이다. */
   parcel: ({ layer, put }, { x, y }) => put(layer().rect(x, y, 12, 9, "f").rect(x, y, 12, 2, "F").rect(x, y + 2, 3, 7, "k").rect(x + 5, y, 2, 9, "3").rect(x, y + 4, 12, 1, "3").rect(x + 3, y - 2, 2, 2, "4").rect(x + 7, y - 2, 2, 2, "4").rect(x + 5, y - 1, 2, 1, "2")),

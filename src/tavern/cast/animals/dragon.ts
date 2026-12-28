@@ -1,5 +1,6 @@
 // 아기 용 — 뿔과 박쥐 날개, 화살촉 꼬리. 날아서 다닌다. 머리에는 뿔이 있어 짐을 이지 않고, 뒷발로 움켜쥐어 매달고 난다.
-import { type Animal, eyes, gripAt, type Pen, SCARF, tones, type View } from "./petparts";
+import { eyes, SCARF, tones } from "../limbs";
+import { type Animal, gripAt, type Pen, type View } from "../petparts";
 
 /** 날갯짓 한 번이 12px. */
 const beatOf = (q: number) => [0, 1, 2, 1][Math.floor(q / 3) % 4];
@@ -63,13 +64,16 @@ function body({ layer, put }: Pen, v: View) {
 }
 
 export const dragon: Animal = {
+  name: "아기 용",
   tall: 28,
+  aside: -7,
+  stride: 12,
   hold: (v) => {
     const { up } = sway(v);
     // 날 때는 뒷발 밑에 매달고, 서 있을 때는 앞발로 배 앞에 든다
-    if (v.walking) return { scroll: v.back ? { x: 3, y: -8 + up, behind: true } : { x: -5, y: -8 + up }, parcel: { x: -5, y: 1 + up }, planks: { x: -12, y: 1 + up } };
+    if (v.walking) return { scroll: v.back ? { x: 3, y: -8 + up, behind: "body" } : { x: -5, y: -8 + up }, parcel: { x: -5, y: 1 + up }, planks: { x: -12, y: 1 + up } };
     return v.back
-      ? { scroll: { x: 3, y: -8, behind: true }, parcel: { x: 4, y: -11, behind: true }, planks: { x: -12, y: -9, behind: true } }
+      ? { scroll: { x: 3, y: -8, behind: "body" }, parcel: { x: 4, y: -11, behind: "body" }, planks: { x: -12, y: -9, behind: "body" } }
       : { scroll: { x: -5, y: -8 }, parcel: { x: -4, y: -8 }, planks: { x: -12, y: -7 } };
   },
   body,

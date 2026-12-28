@@ -13,7 +13,7 @@ export const HAIRS = [
   [BOTTLES[3][0], BOTTLES[3][1], BOTTLES[3][2]],
 ];
 
-/** 글자 하나 = 물감 하나. 숫자는 망토, h·H·j는 머리카락이라 그때그때 다르다. */
+/** 글자 하나 = 물감 하나. 1–4는 망토, h·H·j는 머리카락이라 그때그때 다르다. */
 export const LETTERS: Record<string, [ramp: number[], step: number]> = {
   K: [[INK], 0],
   d: [SKIN, 0], s: [SKIN, 1], S: [SKIN, 2],
@@ -26,6 +26,11 @@ export const LETTERS: Record<string, [ramp: number[], step: number]> = {
   v: [BOTTLES[1], 0], V: [BOTTLES[1], 1], x: [BOTTLES[1], 2],
   a: [BOTTLES[3], 0], b: [BOTTLES[3], 1], c: [BOTTLES[3], 3],
   R: [CLOTH, 3], z: [CLOTH, 5],
+  // 선반의 병과 같은 색: 5·6·7 초록, 8·9·0 밤색
+  5: [BOTTLES[0], 1], 6: [BOTTLES[0], 2], 7: [BOTTLES[0], 3],
+  8: [BOTTLES[2], 1], 9: [BOTTLES[2], 2], 0: [BOTTLES[2], 3],
+  // 밝은 분홍, 밝은 보라, 파랑, 연두
+  Z: [CLOTH, 6], E: [BOTTLES[1], 3], O: [BOTTLES[3], 2], X: [LEAF, 6],
   A: [FOX, 0], B: [FOX, 1], C: [FOX, 2], D: [FOX, 3],
   // 불빛: 스스로 빛난다
   Y: [FIRE, 2], W: [FIRE, 3],

@@ -1,5 +1,7 @@
 // 펭귄 — 두 발로 곧게 선 달걀. 두루마리와 꾸러미는 두 날개로 안고, 널빤지는 머리에 이고 날개로 받친다. 돋보기는 날개로 쥔다.
-import { type Animal, eyes, feet, gripAt, type Pen, SCARF, type View } from "./petparts";
+import type { Point } from "../dots";
+import { eyes, feet, SCARF } from "../limbs";
+import { type Animal, gripAt, type Pen, type View } from "../petparts";
 
 /** 몸이 옮겨 간 px. 종이를 볼 때는 옆으로 비켜선다. */
 function sway({ act, walking, q }: View) {
@@ -20,7 +22,7 @@ function wing({ layer, put }: Pen, v: View, s: number, dx = 0) {
   const { tip } = sway(v);
   const out = v.walking ? (tip * s > 0 ? 2 : 0) : v.act === "sniff" ? 3 : v.q % 2;
   const high = v.cargo === "planks" ? 4 : v.q % 2;
-  const shape: [number, number][] = reaches(v)
+  const shape: Point[] = reaches(v)
     ? [[x(6), -9], [x(10.6), -17], [x(12), -22 - high], [x(9), -23 - high], [x(8), -18], [x(5), -13]]
     : [[x(7), -13], [x(12) + s * out, -6 - out], [x(11) + s * out, -3 - out], [x(6), -7]];
   put(layer().poly(shape, s < 0 ? "a" : "b"), dx);
@@ -59,17 +61,20 @@ function body(pen: Pen, v: View) {
     }
     put(d, aside + tip + ahead, back ? Math.min(nod, 3) : nod);
   };
-  feet(pen, v, back ? [{ x: 3, y: 0, phase: 6, far: true }, { x: -5, y: 2, phase: 0, far: false }] : [{ x: 2, y: 1, phase: 6, far: true }, { x: -6, y: 2, phase: 0, far: false }], 5, 4, "D", "C", aside);
+  feet({ layer, put: (d) => put(d, aside) }, v, back ? [[3, 0, 6, true], [-5, 2, 0, false]] : [[2, 1, 6, true], [-6, 2, 0, false]], 5, 4, "D", "C");
   if (back) { head(); trunk(); both(); scarf(); }
   else { both(); trunk(); scarf(); head(); }
 }
 
 export const penguin: Animal = {
+  name: "펭귄",
   tall: 26,
+  aside: -7,
+  stride: 12,
   hold: (v) => {
     const { rise } = sway(v);
     return v.back
-      ? { scroll: { x: 6, y: -8 + rise, behind: true }, parcel: { x: 6, y: -12 + rise, behind: true }, planks: { x: -11, y: -32 + rise } }
+      ? { scroll: { x: 6, y: -8 + rise, behind: "body" }, parcel: { x: 6, y: -12 + rise, behind: "body" }, planks: { x: -11, y: -32 + rise } }
       : { scroll: { x: -5, y: -7 + rise }, parcel: { x: -5, y: -9 + rise }, planks: { x: -11, y: -32 + rise } };
   },
   body,

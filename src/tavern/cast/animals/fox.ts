@@ -1,13 +1,14 @@
 // 여우 — 네발. 짐은 두 귀로 이고, 두루마리는 턱 밑에 문다.
-import { type Animal, type Pen, stepAt, type View } from "./petparts";
+import { stepAt } from "../limbs";
+import type { Animal, Pen, View } from "../petparts";
 
 /** 여우의 네 발: 왼쪽 끝과 바닥 줄. 대각선 짝이 함께 디딘다. 먼 발부터. */
-function paws(walking: boolean, q: number, back: boolean) {
-  const spots = back
+function paws(v: View) {
+  const spots = v.back
     ? [{ x: 3, y: -4, k: 6, far: true }, { x: -6, y: -1, k: 0, far: true }, { x: 6, y: -2, k: 0, far: false }, { x: -3, y: 1, k: 6, far: false }]
     : [{ x: 4, y: 0, k: 6, far: true }, { x: -4, y: -3, k: 0, far: true }, { x: 1, y: 2, k: 0, far: false }, { x: -7, y: -1, k: 6, far: false }];
   return spots.map(({ x, y, k, far }) => {
-    const at = walking ? stepAt(q, k, back) : { x: 0, y: 0 };
+    const at = stepAt(v, k);
     return { x: x + at.x, y: y + at.y, far };
   });
 }
@@ -32,7 +33,7 @@ function body({ layer, put }: Pen, v: View) {
     put(d, aside, rise);
   };
   const legs = () => {
-    for (const p of paws(walking, q, back)) put(layer().rect(p.x, p.y - 6, 3, 6, p.far ? "l" : "L"), aside);
+    for (const p of paws(v)) put(layer().rect(p.x, p.y - 6, 3, 6, p.far ? "l" : "L"), aside);
   };
   const scarf = () =>
     back
@@ -72,13 +73,16 @@ function body({ layer, put }: Pen, v: View) {
 }
 
 export const fox: Animal = {
+  name: "여우",
   tall: 26,
+  aside: -7,
+  stride: 12,
   hold: (v) => {
     const rise = rises(v);
     // 머리 위의 짐은 몸보다 1px 늦게 따라온다
     const top = rise + (v.walking && v.q % 6 === 3 ? -1 : 0);
     // 두루마리는 턱 밑에 문다. 목도리 위라서 흰 주둥이와 섞이지 않는다. 꾸러미와 널빤지는 두 귀로 받친다
-    return { scroll: v.back ? { x: 10, y: -12 + rise, behind: true } : { x: -2, y: -9 + rise }, parcel: { x: -2, y: -34 + top }, planks: { x: -8, y: -32 + top } };
+    return { scroll: v.back ? { x: 10, y: -12 + rise, behind: "body" } : { x: -2, y: -9 + rise }, parcel: { x: -2, y: -34 + top }, planks: { x: -8, y: -32 + top } };
   },
   body,
 };
