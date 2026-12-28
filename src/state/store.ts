@@ -75,6 +75,14 @@ function clearSecondarySlots(s: {
   };
 }
 
+type AppMode = "workspace" | "study" | "tavern";
+
+/** Persisted app mode. 없거나 모르는 값(다른 버전이 쓴 것)은 통합 화면으로 연다. */
+function loadAppMode(): AppMode {
+  const saved = localStorage.getItem("mode");
+  return saved === "study" || saved === "tavern" ? saved : "workspace";
+}
+
 /** Persisted study slice (folders + tabs + active + per-side mode). */
 interface StudyPersist {
   folders: { left: string | null; right: string | null };
@@ -611,8 +619,9 @@ interface AppState {
   theme: "dark" | "light";
   /** Code font size in px (terminals + editor/viewer), persisted. */
   fontSize: number;
-  /** Workspace view mode: normal workspace or the two-folder study view. Persisted. */
-  mode: "workspace" | "study";
+  /** App-wide view mode: normal workspace, the two-folder study view, or the
+   * session tavern. Persisted. */
+  mode: AppMode;
   /** Per-project workspace flavor (개발↔통합 토글). "dev": opening a tree file
    * shows the editable editor tab with the project's dev Claude session pinned
    * beside it (확인 loop layout). Absent key = "integrated". Persisted. */
@@ -824,8 +833,8 @@ interface AppState {
   setFontSize: (n: number) => void;
   /** Set (or clear with null) the custom terminal color overrides. */
   setTermColors: (c: Partial<ITheme> | null) => void;
-  /** Switch the workspace view mode (workspace / study). */
-  setMode: (mode: "workspace" | "study") => void;
+  /** Switch the app-wide view mode (workspace / study / tavern). */
+  setMode: (mode: AppMode) => void;
   /** Toggle a project's 개발↔통합 flavor and persist. */
   setProjectMode: (project: string, mode: "integrated" | "dev") => void;
   /** Get (minting + persisting on first use) the project's stable dev session uuid. */
@@ -967,7 +976,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   theme: (localStorage.getItem("theme") as "dark" | "light") || "dark",
   fontSize: clampFontSize(Number(localStorage.getItem("fontSize")) || 13),
   termColors: loadTermColors(),
-  mode: localStorage.getItem("mode") === "study" ? "study" : "workspace",
+  mode: loadAppMode(),
   projectModes: loadProjectModes(),
   devUuids: loadStringMap("devUuids"),
   studyFolders: STUDY0.folders,

@@ -828,7 +828,7 @@ body {
 /* 더 좁아지면 제목은 아예 자리를 비운다(빈 말줄임 + 10px gap 회수).
    `:not(:only-child)` — 팝아웃 창의 툴바는 제목 **하나뿐**이라, 거기서 숨기면
    그 창의 유일한 정보(공유 활성 프로젝트)가 사라진다. */
-@container toolbar (max-width: 430px) {
+@container toolbar (max-width: 470px) {
   .toolbar-title:not(:only-child) {
     display: none;
   }
@@ -6220,4 +6220,30 @@ body {
   flex: 0 0 auto;
   font-size: 0.9em;
   opacity: 0.7;
+}
+
+/* ---- 주점 화면 — 캔버스가 남은 자리를 채우고, 엔진이 그 안에서 정수 배로 그린다 ---- */
+.tavern-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.tavern-view canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+.tavern-note {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--fg-dim);
 }
