@@ -267,6 +267,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
             commands::claude::store::claude_running_sessions,
             commands::claude::store::claude_past_sessions,
             commands::claude::store::claude_check_past,
+            commands::claude::runtime::claude_note_open_elsewhere,
             commands::claude::store::claude_item_detail,
             commands::claude::store::claude_subagent_items,
             commands::claude::store::claude_change_items,

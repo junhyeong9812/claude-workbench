@@ -91,7 +91,8 @@ fn parse_worktrees(out: &str) -> Vec<Worktree> {
 /// commondir — git을 띄우지 않고 파일로 읽는다. 읽지 못하면 `None`.
 pub(crate) fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let dotgit = root.join(".git");
-    let gitdir = if std::fs::symlink_metadata(&dotgit).ok()?.is_dir() {
+    // 다른 곳에 둔 git 폴더로 가는 링크일 수도 있다.
+    let gitdir = if dotgit.is_dir() {
         dotgit
     } else {
         let text = std::fs::read_to_string(&dotgit).ok()?;
@@ -455,5 +456,23 @@ mod tests {
         let found = roots.iter().find(|r| r.path == a.to_string_lossy()).expect("repo-a 발견");
         assert_eq!(found.branch, "main");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `.git`이 다른 곳에 둔 git 폴더로 가는 링크여도 브랜치를 읽고, 그 답은 git과 같다
+    #[test]
+    fn the_branch_is_read_through_a_linked_git_folder() {
+        use crate::session_registry::tests::{git, repo};
+        let base = temp_dir("linked");
+        let (root, kept) = (base.join("root"), base.join("kept.git"));
+        repo(&root);
+        std::fs::rename(root.join(".git"), &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, root.join(".git")).unwrap();
+        assert_eq!(read_head_branch(&root).as_deref(), Some("main"));
+        let asked = run_git(root.to_str().unwrap(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+        assert_eq!(asked.as_deref(), Ok("main"));
+
+        git(&root, &["checkout", "-q", "--detach"]);
+        assert_eq!(read_head_branch(&root).as_deref(), Some("(detached)"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

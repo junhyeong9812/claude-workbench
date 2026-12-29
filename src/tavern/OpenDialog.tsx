@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAppStore } from "../state/store";
 import { errText } from "../utils/error";
 import type { Cloak } from "./colors";
@@ -123,16 +123,23 @@ function Sessions({ repo }: { repo: string }) {
     if (failed !== undefined) setReads((n) => n + 1); // 그새 바뀐 것이 줄에도 보이게 한다
   };
 
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // 누른 것이 다시 읽은 뒤에 사라지면 초점이 창 밖으로 나가 키보드로 돌아오지 못한다
+    if (!list.current!.closest("dialog")!.contains(document.activeElement)) list.current!.focus();
+  }, [listing, unread]);
+
   const why = listing?.no_start;
+  const waiting = !listing && unread === undefined;
   return (
     <>
       <div className="tavern-open-new">
-        <button tabIndex={0} className="toolbar-btn" disabled={(!listing && unread === undefined) || !!why} onClick={() => void open(() => openNew(repo))}>
+        <Press className="toolbar-btn" off={waiting || !!why} onPress={() => void open(() => openNew(repo, () => here.current))}>
           새로 열기
-        </button>
+        </Press>
         <span>{why ? NO_STARTS[why] : "이 폴더에서 새 세션을 시작합니다."}</span>
       </div>
-      <div className="tavern-look-list" aria-busy={!listing && unread === undefined}>
+      <div ref={list} className="tavern-look-list" tabIndex={-1} aria-busy={waiting}>
         <h3>지난 세션{listing && ` ${listing.sessions.length.toLocaleString()}개`}</h3>
         {unread !== undefined && (
           <p className="tavern-open-failed" role="alert">
@@ -142,7 +149,7 @@ function Sessions({ repo }: { repo: string }) {
             </button>
           </p>
         )}
-        {!listing && unread === undefined && <p>지난 세션을 읽는 중…</p>}
+        {waiting && <p>지난 세션을 읽는 중…</p>}
         {listing && !listing.sessions.length && <p>이 프로젝트를 마지막으로 고친 지난 세션이 없습니다.</p>}
         <ul>
           {listing?.sessions.map((s) => (
@@ -159,17 +166,26 @@ function Sessions({ repo }: { repo: string }) {
   );
 }
 
+/** 꺼져도 초점이 남는 단추. `disabled`로 끄면 초점이 창 밖으로 나가고, 막힌 까닭까지 키보드로 갈 수 없다. */
+function Press({ off, onPress, className, children }: { off: boolean; onPress: () => void; className: string; children: ReactNode }) {
+  return (
+    <button tabIndex={0} className={className} aria-disabled={off} onClick={off ? undefined : onPress}>
+      {children}
+    </button>
+  );
+}
+
 function Row({ session: s, onPress }: { session: PastRow; onPress: () => void }) {
   // 앱이 열어 둔 세션도 도는 세션이라 막힌 것으로 나오지만, 그 탭으로는 갈 수 있다
   const why = s.open_in_app === null && s.blocked ? REFUSALS[s.blocked] : null;
   return (
-    <button tabIndex={0} className="tavern-open-row" disabled={why !== null} onClick={onPress}>
+    <Press className="tavern-open-row" off={why !== null} onPress={onPress}>
       <span className="tavern-open-title">{s.title || "제목 없는 세션"}</span>{" "}
       <span className="tavern-open-notes">
         <span title={s.cwd}>{s.cwd}</span> <When at={s.modified * 1000} />
       </span>
       {why !== null && <span className="tavern-open-why"> {why}</span>}
       {s.open_in_app !== null && <span className="tavern-open-tab"> 열려 있는 탭으로 가기</span>}
-    </button>
+    </Press>
   );
 }

@@ -60,6 +60,8 @@ const press = (...buttons: HTMLElement[]) =>
     buttons.forEach((b) => b.click());
     await new Promise((r) => setTimeout(r));
   });
+/** 꺼져 있지만 초점은 받는다. */
+const off = (b: HTMLButtonElement) => !b.disabled && b.getAttribute("aria-disabled") === "true";
 const asked = () => useAppStore.getState().sessionResumeRequest.primary;
 const mode = () => useAppStore.getState().mode;
 
@@ -68,12 +70,13 @@ it("막힌 세션은 누를 수 없고 까닭이 보이며, 앱이 열어 둔 �
   answers.check = async () => ({ kind: "open_in_app", project: MAP });
   await show();
   const [blocked, inApp] = rows();
-  expect(blocked.disabled).toBe(true);
+  expect(off(blocked)).toBe(true);
   expect(blocked.textContent).toContain("열려 있는지 알 수 없어 막았습니다");
   await press(blocked);
-  expect([asked(), mode()]).toEqual([null, "tavern"]);
+  expect([asked(), mode(), document.querySelector("[role=status]")!.textContent]).toEqual([null, "tavern", ""]);
+  expect(invoke.mock.calls.filter(([name]) => name === "claude_check_past")).toEqual([]);
 
-  expect([inApp.disabled, inApp.textContent?.includes("열려 있는 탭으로 가기")]).toEqual([false, true]);
+  expect([off(inApp), inApp.textContent?.includes("열려 있는 탭으로 가기")]).toEqual([false, true]);
   await press(inApp);
   expect(asked()).toMatchObject({ uuid: "나", project: MAP });
   expect([useAppStore.getState().activeProject, mode()]).toEqual([MAP, "workspace"]);
@@ -118,7 +121,7 @@ it("이 세션의 탭이 다른 프로젝트에 남아 있으면 그 프로젝�
 it("새로 열기는 그 프로젝트에서 열고, 코드가 없는 저장소에서는 까닭을 적고 끈다", async () => {
   answers.list = async (repo) => listing([], repo === MAP ? "bare" : null);
   await show({ fixed: MAP });
-  expect([startNew().disabled, text().includes("코드가 없는 git 저장소")]).toEqual([true, true]);
+  expect([off(startNew()), text().includes("코드가 없는 git 저장소")]).toEqual([true, true]);
   act(() => root.render(null));
   await show();
   await press(startNew());
@@ -147,4 +150,94 @@ it("읽지 못하면 빈 목록이 아니라 읽지 못했다고 알리고, 다�
   answers.list = async () => listing([row("가")]);
   await press([...document.querySelectorAll<HTMLElement>("dialog button")].find((b) => b.textContent === "다시 읽기")!);
   expect([rows().length, text().includes("읽지 못했습니다")]).toEqual([1, false]);
+});
+
+it("그 프로젝트의 개발 세션이면 개발 화면으로 가고, 통합 화면에 탭을 만들지 않는다", async () => {
+  useAppStore.setState({ devUuids: { [SHOP]: "가" }, projectModes: {} });
+  await show();
+  await press(rows()[0]);
+  const { activeProject, projectModes } = useAppStore.getState();
+  expect([asked(), activeProject, projectModes[SHOP], mode()]).toEqual([null, SHOP, "dev", "workspace"]);
+});
+
+it("시작한 폴더가 탭의 프로젝트와 다르면 그 폴더도 넘긴다", async () => {
+  await show();
+  await press(rows()[0]);
+  expect(asked()).not.toHaveProperty("spawnCwd");
+
+  act(() => root.render(null));
+  answers.list = async () => listing([row("나", { open_in_app: MAP })]);
+  answers.check = async () => ({ kind: "open_in_app", project: MAP });
+  await show();
+  await press(rows()[0]);
+  expect(asked()).toMatchObject({ uuid: "나", project: MAP, spawnCwd: SHOP });
+});
+
+it("다른 곳에 열린 세션을 적은 뒤에 그 프로젝트로 간다", async () => {
+  for (const go of [() => startNew(), () => rows()[0]]) {
+    const activeThen: unknown[] = [];
+    useAppStore.setState({ activeProject: null });
+    const answer = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (name, args) => {
+      if (name !== "claude_note_open_elsewhere") return answer(name, args);
+      await new Promise((r) => setTimeout(r));
+      activeThen.push(useAppStore.getState().activeProject);
+    });
+    await show();
+    await press(go());
+    await press();
+    expect([activeThen, useAppStore.getState().activeProject]).toEqual([[null], SHOP]);
+    act(() => root.render(null));
+  }
+});
+
+it.each(["claude_note_open_elsewhere", "detect_project_types"])("새로 열기도 이어서 열기도 %s의 답을 기다리는 사이에 창을 닫으면 열지 않는다", async (slow) => {
+  for (const go of [() => startNew(), () => rows()[0]]) {
+    useAppStore.setState({ projects: [] });
+    let answer!: (got: unknown) => void;
+    const others = invoke.getMockImplementation()!;
+    invoke.mockImplementation((name, args) => (name === slow ? new Promise((r) => (answer = r)) : others(name, args)));
+    await show();
+    await press(go());
+    act(() => root.render(null));
+    await act(async () => answer([]));
+    // 닫힌 뒤에 새로 시작하는 일이 없다
+    if (slow === "claude_note_open_elsewhere") expect(useAppStore.getState().projects).toEqual([]);
+    expect([asked(), useAppStore.getState().claudeOpenRequest.primary, mode()]).toEqual([null, null, "tavern"]);
+  }
+});
+
+it("누른 것이 꺼지거나 사라져도 초점은 창 안에 남는다", async () => {
+  const focused = () => document.activeElement!;
+  await show();
+  // 막혀서 꺼진 줄
+  answers.check = async () => ({ kind: "blocked", reason: "open_elsewhere" });
+  answers.list = async () => listing([row("가", { blocked: "open_elsewhere" })]);
+  await press(rows()[0]);
+  expect([off(rows()[0]), focused()]).toEqual([true, rows()[0]]);
+  act(() => root.render(null));
+
+  // 다시 읽은 목록에서 빠진 줄
+  answers.list = async () => listing([row("가")]);
+  await show();
+  answers.list = async () => listing([]);
+  await press(rows()[0]);
+  expect([rows().length, focused().className]).toEqual([0, "tavern-look-list"]);
+  act(() => root.render(null));
+
+  // 꺼진 "새로 열기"
+  await show();
+  const answer = invoke.getMockImplementation()!;
+  invoke.mockImplementation((name, args) => (name === "claude_note_open_elsewhere" ? Promise.reject({ message: "멈춤" }) : answer(name, args)));
+  answers.list = async () => listing([], "folder_gone");
+  await press(startNew());
+  expect([off(startNew()), focused(), text().includes("멈춤")]).toEqual([true, startNew(), true]);
+  act(() => root.render(null));
+
+  // 성공해서 사라진 "다시 읽기"
+  answers.list = () => Promise.reject({ message: "권한 없음" });
+  await show();
+  answers.list = async () => listing([row("가")]);
+  await press([...document.querySelectorAll<HTMLElement>("dialog button")].find((b) => b.textContent === "다시 읽기")!);
+  expect([rows().length, focused().className]).toEqual([1, "tavern-look-list"]);
 });

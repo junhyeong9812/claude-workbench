@@ -182,8 +182,8 @@ export function MainArea({
     // crash — fall back to an empty layout.
     if (savedLayout != null) {
       try {
-        // 주점에서 고른 세션의 탭이 여기 남아 있으면 되살아나자마자 스스로 열린다 —
-        // 아래에서 요청을 받을 때는 늦으므로 미리 적어 둔다.
+        // 주점에서 고른 세션의 탭이 여기 남아 있으면 되살아나자마자 스스로 열린다.
+        // 백엔드도 확인할 것을 기억하지만, 막힌 뒤 앱을 다시 켜면 이 표시만 남는다.
         const req = useAppStore.getState().sessionResumeRequest[mySurfaceId];
         const layout = req?.resumePast ? checkedOnOpen(savedLayout, req.uuid) : savedLayout;
         api.fromJSON(layout as Parameters<DockviewApi["fromJSON"]>[0]);
@@ -761,7 +761,7 @@ export function MainArea({
    * (activeProject 전환 없음 — spec §2 resume 의미 보존). `position`은 드롭 존
    * 배치(중앙='within'=그 그룹 탭, 가장자리=그 방향 스플릿). */
   const openOrActivateSession = (
-    p: Omit<SessionDragPayload, "source"> & { resumePast?: boolean },
+    p: Omit<SessionDragPayload, "source"> & { resumePast?: boolean; spawnCwd?: string },
     position?: { referencePanel: string; direction: "right" | "left" | "above" | "below" | "within" },
   ) => {
     const api = apiRef.current;
@@ -786,6 +786,7 @@ export function MainArea({
       project: p.project,
       ...(p.title ? { title: p.title } : {}),
       resumePast: p.resumePast,
+      spawnCwd: p.spawnCwd,
       ...(position ? { position } : {}),
     });
   };
@@ -801,9 +802,9 @@ export function MainArea({
     if (!req) return;
     const api = apiRef.current;
     if (!api) return; // dock not ready — keep the request; apiReady re-runs
-    const { uuid, project, title, resumePast } = req;
+    const { uuid, project, title, resumePast, spawnCwd } = req;
     requestSessionResume(null, mySurfaceId); // consume only once we can actually act
-    openOrActivateSession({ uuid, project, title, resumePast });
+    openOrActivateSession({ uuid, project, title, resumePast, spawnCwd });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionResumeRequest, apiReady, layerMode]);
 

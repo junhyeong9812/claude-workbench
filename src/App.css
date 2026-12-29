@@ -261,11 +261,13 @@ body {
   outline: 2px solid var(--accent-bright);
   outline-offset: 1px;
 }
-.toolbar-btn:disabled {
+.toolbar-btn:disabled,
+.toolbar-btn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;
 }
-.toolbar-btn:disabled:hover {
+.toolbar-btn:disabled:hover,
+.toolbar-btn[aria-disabled="true"]:hover {
   background: var(--bg);
   border-color: var(--border);
 }
@@ -6813,7 +6815,7 @@ button.tavern-plate {
   border-radius: 6px;
   cursor: pointer;
 }
-.tavern-open-row:hover {
+.tavern-open-row:not([aria-disabled="true"]):hover {
   background: var(--bg-hover);
 }
 .tavern-open-row:focus-visible {
@@ -6821,11 +6823,10 @@ button.tavern-plate {
   outline-offset: -2px;
 }
 /* 막힌 까닭은 읽혀야 하므로 줄 전체를 흐리게 하지 않는다 */
-.tavern-open-row:disabled {
-  background: none;
+.tavern-open-row[aria-disabled="true"] {
   cursor: default;
 }
-.tavern-open-row:disabled .tavern-open-title {
+.tavern-open-row[aria-disabled="true"] .tavern-open-title {
   color: var(--fg-dim);
 }
 .tavern-open-title,

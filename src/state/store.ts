@@ -600,8 +600,9 @@ interface AppState {
   /** 아카이브 "이어서" — resume a saved session in the main dock, pinned to its
    * own `project` (no activeProject switch; MainArea consumes without a project
    * gate and clears with null). Already-open session → activate that panel.
-   * `resumePast`: 주점에서 고른 지난 세션 — 띄우기 직전에 한 번 더 확인한다. */
-  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; resumePast?: boolean; nonce: number }>;
+   * `resumePast`: 주점에서 고른 지난 세션 — 띄우기 직전에 한 번 더 확인한다.
+   * `spawnCwd`: `project`와 다른, 그 세션을 시작한 폴더. */
+  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; resumePast?: boolean; spawnCwd?: string; nonce: number }>;
   /** 우측 분할 surface에 열린 프로젝트 경로 (null=닫힘). 수동적 dock —
    * 전역 요청 버스는 주(좌) surface만 소비한다. surfaceTree의 secondary 파생
    * 미러(소비처 호환). 닫힌 프로젝트 정리는 store(closeProject·init)가 정본. */
@@ -825,7 +826,7 @@ interface AppState {
   requestMemo: (surfaceId?: SurfaceId) => void;
   /** Ask MainArea to resume a saved session (아카이브 "이어서"·주점); null clears. */
   requestSessionResume: (
-    req: { uuid: string; project: string; title: string; resumePast?: boolean } | null,
+    req: { uuid: string; project: string; title: string; resumePast?: boolean; spawnCwd?: string } | null,
     surfaceId?: SurfaceId,
   ) => void;
   /** Switch the color theme. */

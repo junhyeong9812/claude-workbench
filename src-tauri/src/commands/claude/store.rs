@@ -238,7 +238,10 @@ pub async fn claude_past_sessions(app: AppHandle, repo: String) -> Result<PastLi
         })
         .map_err(|e| {
             eprintln!("claude_past_sessions: 지난 세션을 읽지 못했습니다 ({e})");
-            AppError::new(io_message("Past session lookup", &e))
+            AppError::new(match e.kind() {
+                std::io::ErrorKind::PermissionDenied => "Claude 기록 폴더를 볼 권한이 없습니다.",
+                _ => "Claude 기록 폴더를 읽을 수 없습니다.",
+            })
         })?;
         let mut open = super::runtime::open_sessions(&app)?;
         let sessions = listed
@@ -248,7 +251,7 @@ pub async fn claude_past_sessions(app: AppHandle, repo: String) -> Result<PastLi
         Ok(PastListing { sessions, no_start: core_lib::past::no_start(&repo) })
     })
     .await
-    .map_err(|_| AppError::new("Past session lookup task failed"))?
+    .map_err(|_| AppError::new("지난 세션을 읽는 일이 중간에 멈췄습니다."))?
 }
 
 /// May past session `uuid`, started in `cwd`, be opened now? Asked when its row is
@@ -262,12 +265,17 @@ pub async fn claude_check_past(
     tauri::async_runtime::spawn_blocking(move || {
         let (projects, sessions) = claude_dirs()?;
         let open = super::runtime::open_sessions(&app)?;
-        Ok(core_lib::past::check_past(&projects, &uuid, &cwd, open.get(&uuid).map(String::as_str), |paths| {
+        let check = core_lib::past::check_past(&projects, &uuid, &cwd, open.get(&uuid).map(String::as_str), |paths| {
             core_lib::past::probe(&sessions, paths)
-        }))
+        });
+        // Before the answer: the screen may change as soon as it is there.
+        if check == core_lib::past::OpenCheck::Free {
+            super::runtime::remember_chosen(&app, uuid)?;
+        }
+        Ok(check)
     })
     .await
-    .map_err(|_| AppError::new("Past session check task failed"))?
+    .map_err(|_| AppError::new("세션을 확인하는 일이 중간에 멈췄습니다."))?
 }
 
 /// Load a saved session's full timeline snapshot, to seed the panel on reopen.

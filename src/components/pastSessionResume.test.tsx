@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 /** 주점에서 고른 뒤 작업 화면이 생긴다: 요청이 먼저 있고 dock이 나중에 온다. */
-async function arrive(layout?: unknown) {
+async function arrive(layout?: unknown, more: { spawnCwd?: string } = {}) {
   useAppStore.setState({
     projects: [{ path: P, name: "shop", project_types: [], tree_state: { expanded: [] }, layout }],
     activeProject: P,
@@ -69,7 +69,7 @@ async function arrive(layout?: unknown) {
     projectModes: {},
     sessionResumeRequest: { primary: null, secondary: null },
   });
-  useAppStore.getState().requestSessionResume({ uuid: PAST, project: P, title: "지난 세션", resumePast: true });
+  useAppStore.getState().requestSessionResume({ uuid: PAST, project: P, title: "지난 세션", resumePast: true, ...more });
   await act(async () =>
     root.render(
       <SurfaceProvider surfaceId="primary" project={P}>
@@ -105,4 +105,10 @@ it("그 세션의 탭이 남아 있으면 되살아나 열릴 때부터 확인�
   expect(opened()).toMatchObject([{ uuid: PAST, resumePast: true }]);
   expect(tabs()).toHaveLength(1);
   expect(tabs()[0].resumePast).toBeUndefined();
+});
+
+it("다른 폴더에서 시작한 세션은 그 폴더에서 열리고, 앱을 다시 켜도 그렇다", async () => {
+  await arrive(undefined, { spawnCwd: "/work/map" });
+  expect(opened()).toMatchObject([{ uuid: PAST, project: P, cwd: "/work/map" }]);
+  expect(surfaceDock("primary")!.toJSON().panels).toMatchObject({ [surfaceDock("primary")!.panels[0].id]: { params: { spawnCwd: "/work/map" } } });
 });

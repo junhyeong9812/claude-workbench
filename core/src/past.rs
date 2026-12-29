@@ -233,20 +233,28 @@ pub fn check_past(
         return OpenCheck::OpenInApp { project: project.to_string() };
     }
     let blocked = |reason| OpenCheck::Blocked { reason };
-    let Ok(mut all) = transcripts(projects_root) else { return blocked(Refusal::Undecidable) };
+    let Ok(all) = transcripts(projects_root) else { return blocked(Refusal::Undecidable) };
     let from_here = |t: &Transcript| t.uuid == uuid && cwd_of(t).is_some_and(|from| same_dir(&from, cwd));
-    let Some(t) = all.find(from_here) else {
+    // The last written one, as in the list.
+    let Some(t) = all.filter(from_here).max_by_key(|t| t.mtime) else {
         return blocked(Refusal::NoTranscript);
     };
     let probe = probe(&HashSet::from([real(&t.path)]));
     refusal(&t, cwd, &probe).map_or(OpenCheck::Free, blocked)
 }
 
+/// The sessions that a program on this machine is known to have open, this app's own
+/// included.
+pub fn open_now(probe: &LiveProbe) -> HashSet<String> {
+    let here = probe.scan.procs.iter().filter(|p| p.pid != ELSEWHERE);
+    here.flat_map(|p| p.session_ids()).map(str::to_string).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::live_mac::tests::{claude, STARTED};
-    use crate::live_mac::{scan_from, MacProc};
+    use crate::live_mac::{scan_at, scan_from, MacProc};
     use crate::session_registry::tests::{at_eight, git, repo, result, session_file, temp};
 
     const A: &str = "aaaaaaaa-1111-2222-3333-444444444444";
@@ -629,6 +637,173 @@ mod tests {
         session(&base, A, &here, None, 50);
         let running = [claude(101, &base.join("removed-worktree"), &[])];
         assert_eq!(blocked(&base, &here, A, Some(&running)), Some(Refusal::Undecidable));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 세션 파일이 가리키는 프로그램은 이름이 무엇이든, 명령줄을 읽지 못해도 그 세션을 연 것이다
+    #[test]
+    fn a_program_that_has_a_session_file_has_that_session_open_whatever_its_name() {
+        let base = temp("past-renamed");
+        let here = base.join("started-here");
+        for id in [A, B] {
+            session(&base, id, &here, None, 50);
+        }
+        session_file(&base, 101, A, None);
+        for (exe, argv) in [
+            ("/usr/local/bin/node", Some(vec!["node", "cli.js"])),
+            ("/opt/claude-2.1.358", Some(vec!["claude-2.1.358"])),
+            ("/bin/zsh", Some(vec!["-zsh"])),
+            ("/usr/local/bin/node", None),
+        ] {
+            let argv = argv.map(|a| a.into_iter().map(str::to_string).collect());
+            let what = format!("{exe} {argv:?}");
+            let p = MacProc { exe: Some(exe.into()), argv, ..claude(101, &here, &[]) };
+            assert_eq!(blocked(&base, &here, A, Some(&[p.clone()])), Some(Refusal::OpenElsewhere), "{what}");
+            assert_eq!(blocked(&base, &here, B, Some(&[p.clone()])), None, "{what}: the others stay free");
+            // The number was taken over by another program.
+            let later = MacProc { started: Some(STARTED + 60), ..p };
+            assert_eq!(blocked(&base, &here, A, Some(&[later])), None, "{what}: another start");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 시작 시각이 어느 쪽에도 없으면 그 세션 파일은 그 프로그램의 것인지 알 수 없다
+    #[test]
+    fn a_session_file_and_a_program_without_a_start_are_not_the_same() {
+        let base = temp("past-no-start");
+        let here = base.join("started-here");
+        for id in [A, B] {
+            session(&base, id, &here, None, 50);
+        }
+        session_file(&base, 101, A, None);
+        let path = base.join("sessions/101.json");
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("procStart", "other")).unwrap();
+        let running = [MacProc { started: None, ..claude(101, &here, &[]) }];
+        assert_eq!(blocked(&base, &here, B, Some(&running)), Some(Refusal::Undecidable));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 세션을 말하지 않고 잇는 Claude는, 세션 파일의 id에 전사가 생길 때까지 그 폴더의 어느 세션이든 열 수 있다.
+    /// `-c`는 켜진 뒤 몇 분만 그렇게 본다
+    #[test]
+    fn a_claude_that_is_still_reading_the_session_it_continues_blocks_its_folder() {
+        let base = temp("past-continuing");
+        let (here, other) = (base.join("started-here"), base.join("other"));
+        std::fs::create_dir_all(&other).unwrap();
+        for (id, cwd) in [(A, &here), (B, &here), (D, &other)] {
+            session(&base, id, cwd, None, 50);
+        }
+        let why = |id: &str, cwd: &Path, args: &[&str], after: u64| {
+            let procs = Ok(vec![claude(101, &here, args)]);
+            let scan = scan_at(STARTED + after, procs, &base.join("sessions"), scope);
+            let probe = |_: &HashSet<PathBuf>| LiveProbe { scan, holders: HashSet::new() };
+            match check_past(&base.join("projects"), id, cwd.to_str().unwrap(), None, probe) {
+                OpenCheck::Blocked { reason } => Some(reason),
+                _ => None,
+            }
+        };
+        const HOUR: u64 = 60 * 60;
+
+        // C is the new id it starts with.
+        session_file(&base, 101, C, None);
+        for args in [&["-c"][..], &["--resume"], &["-pr"], &["--resume", "word"]] {
+            assert_eq!(why(A, &here, args, 1), Some(Refusal::Undecidable), "{args:?}");
+            assert_eq!(why(D, &other, args, 1), None, "{args:?}: another folder");
+        }
+        assert_eq!(why(A, &here, &["-c"], HOUR), None, "cleared since");
+        assert_eq!(why(A, &here, &["--resume"], HOUR), Some(Refusal::Undecidable), "the user is still picking");
+        // These say which one, or start a new one.
+        assert_eq!(why(A, &here, &[], 1), None, "a new session");
+        assert_eq!(why(A, &here, &["--resume", B], 1), None, "names another");
+
+        // It has read B: only B is open.
+        session_file(&base, 101, B, None);
+        for args in ["-c", "--resume"] {
+            assert_eq!(why(B, &here, &[args], 1), Some(Refusal::OpenElsewhere), "{args}");
+            assert_eq!(why(A, &here, &[args], 1), None, "{args}: the others are free again");
+        }
+
+        // Whether it has a transcript cannot be found out.
+        let (projects, sessions) = (base.join("elsewhere/projects"), base.join("elsewhere/sessions"));
+        std::fs::create_dir_all(projects.parent().unwrap()).unwrap();
+        std::fs::write(&projects, "").unwrap();
+        std::fs::rename(base.join("sessions"), &sessions).unwrap();
+        let scan = scan_at(STARTED, Ok(vec![claude(101, &here, &["-c"])]), &sessions, scope);
+        assert!(scan.procs.iter().any(|p| !p.names_a_session()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 본체의 `.git`이 링크여도 worktree와 서로의 세션을 막는다
+    #[test]
+    fn worktrees_share_a_scope_when_the_git_folder_is_linked() {
+        let base = temp("past-linked");
+        let (main, kept, tree) = (base.join("main"), base.join("store.git"), base.join("tree"));
+        repo(&main);
+        std::fs::rename(main.join(".git"), &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, main.join(".git")).unwrap();
+        git(&main, &["worktree", "add", "-q", "-b", "feature", tree.to_str().unwrap()]);
+        assert_eq!(scope(&main), scope(&tree));
+
+        session(&base, A, &tree, None, 50);
+        let now = check(&base, A, &tree, Some(&[claude(101, &main, &[])]));
+        assert_eq!(now, OpenCheck::Blocked { reason: Refusal::Undecidable });
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 같은 세션의 전사가 둘이면 확인도 목록처럼 마지막에 쓴 것을 본다
+    #[test]
+    fn the_check_goes_by_the_last_written_of_two_transcripts() {
+        let base = temp("past-two");
+        let here = base.join("started-here");
+        session(&base, A, &here, None, 50);
+        let projects = base.join("projects");
+        let newest = std::fs::read_dir(&projects).unwrap().next().unwrap().unwrap().path().join(format!("{A}.jsonl"));
+        // The folder is read in no given order: with several older ones, one comes first.
+        for n in 0..8 {
+            let copy = projects.join(format!("-home-{n}"));
+            std::fs::create_dir(&copy).unwrap();
+            let old = copy.join(format!("{A}.jsonl"));
+            std::fs::copy(&newest, &old).unwrap();
+            std::fs::File::options().write(true).open(old).unwrap().set_modified(at_eight(n)).unwrap();
+        }
+        let mut asked = HashSet::new();
+        let probe = |paths: &HashSet<PathBuf>| {
+            asked = paths.clone();
+            probe(&base, Some(&[]))(paths)
+        };
+        assert_eq!(check_past(&projects, A, here.to_str().unwrap(), None, probe), OpenCheck::Free);
+        assert_eq!(asked, HashSet::from([newest]));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 세션 파일의 폴더를 읽지 못하거나, 아무것도 읽을 수 없는 프로그램이 있으면 모두 막는다
+    #[test]
+    fn what_cannot_be_read_blocks_every_session() {
+        let base = temp("past-unreadable");
+        let here = base.join("started-here");
+        session(&base, A, &here, None, 0);
+        let nothing = MacProc { pid: 103, exe: None, argv: None, cwd: None, started: None };
+        assert_eq!(blocked(&base, &here, A, Some(&[nothing])), Some(Refusal::Undecidable), "a program");
+
+        std::fs::remove_dir(base.join("sessions")).unwrap();
+        assert_eq!(blocked(&base, &here, A, Some(&[])), None, "no folder yet");
+        std::fs::write(base.join("sessions"), "").unwrap();
+        assert_eq!(blocked(&base, &here, A, Some(&[])), Some(Refusal::Undecidable), "the folder");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 확실히 열려 있는 세션은 이 컴퓨터의 프로그램이 명령줄이나 세션 파일로 말한 것이다
+    #[test]
+    fn the_sessions_open_now_are_the_ones_a_program_here_names() {
+        let base = temp("past-open-now");
+        let here = base.join("started-here");
+        session_file(&base, 101, B, None);
+        session_file(&base, 102, C, None);
+        let path = base.join("sessions/102.json");
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("darwin", "linux")).unwrap();
+        let running = [claude(101, &here, &["--resume", A]), claude(103, &here, &[])];
+        let open = open_now(&probe(&base, Some(&running))(&HashSet::new()));
+        assert_eq!(open, HashSet::from([A.to_string(), B.to_string()]));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

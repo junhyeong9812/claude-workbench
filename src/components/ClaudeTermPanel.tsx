@@ -1308,8 +1308,6 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
             term.write(
               "\x1b[2m이 탭을 닫고 \"✦ 에이전트\" 목록을 다시 열면 최신 상태로 다시 확인합니다.\x1b[0m\r\n",
             );
-          } else if (props.params.resumePast === true) {
-            term.write("\x1b[2m이 탭을 닫고 주점에서 다시 열면 최신 상태로 다시 확인합니다.\x1b[0m\r\n");
           }
         }
       }

@@ -1,10 +1,11 @@
 //! 세션 수명·드라이버 전이(멀티윈도우 미러, P6) — P5 B-c 분할: 전이표는
 //! [`ClaudeRuntime`] 순수 메서드(B-b), 커맨드는 그 호출 + 락 해제 후 부수효과.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use core_lib::past::{OpenCheck, Refusal};
 use core_lib::SessionManager;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
@@ -36,6 +37,36 @@ pub(super) struct ClaudeRuntime {
     live: HashMap<(String, String), u64>,
     /// PTY id -> session.
     by_id: HashMap<u64, Sess>,
+    /// uuid -> 띄우기 직전에 확인할 세션. 주점에서 작업 화면으로 가면 저장된 탭이 어느
+    /// 화면에서든 먼저 되살아나 스스로 열 수 있어, 화면이 아니라 여기에서 기억한다.
+    /// 열리면 지운다.
+    to_check: HashMap<String, Doubt>,
+}
+
+/// 띄우기 직전의 확인이 무엇을 막는가.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Doubt {
+    /// 주점에서 고른 지난 세션 — 열려 있는지 알 수 없어도 막는다.
+    Any,
+    /// 주점을 떠날 때 다른 곳에 열려 있던 세션 — 아직 그것이 확실할 때만 막는다.
+    Certain,
+}
+
+/// 여는 요청에서 띄우기 전까지의 판단에 쓰는 것.
+struct Opening<'a> {
+    project: &'a str,
+    uuid: Option<&'a str>,
+    /// PTY를 띄울 폴더. 인수한 세션은 `project`와 다르다.
+    cwd: &'a str,
+    label: &'a str,
+    /// 화면이 확인을 부탁했다.
+    resume_past: bool,
+}
+
+/// [`ClaudeRuntime::open`]의 결과.
+enum Opened<T> {
+    Attached { id: u64, driver: String, rev: u64, handoff: Option<(String, u64)> },
+    Spawned(T),
 }
 
 /// T1/T2(open_or_attach의 live 분기) 계산 결과 — 부수효과 없음(P5 B-b).
@@ -124,6 +155,55 @@ impl ClaudeRuntime {
         Ok(attached)
     }
 
+    /// 붙거나, 확인한 뒤 띄운다. 띄운 것의 등록(T3)은 호출부가 한다.
+    ///
+    /// `prepare`는 띄우기로 한 뒤의 준비, `check`는 `(uuid, cwd)`의 확인이다. 확인과
+    /// `spawn` 사이에는 아무것도 하지 않는다.
+    fn open<T>(
+        &mut self,
+        what: &Opening,
+        pty_alive: impl Fn(u64) -> bool,
+        prepare: impl FnOnce() -> Result<(), AppError>,
+        check: impl FnOnce(&str, &str) -> Result<OpenCheck, AppError>,
+        spawn: impl FnOnce() -> Result<T, AppError>,
+    ) -> Result<Opened<T>, AppError> {
+        let opened = match self.attach_or_refuse(what.project, what.uuid, what.label, pty_alive)? {
+            AttachLive::Attached { id, driver, rev, handoff } => Opened::Attached { id, driver, rev, handoff },
+            AttachLive::NotLive | AttachLive::Cleaned => {
+                prepare()?;
+                let remembered = what.uuid.and_then(|uuid| self.to_check.get(uuid).copied());
+                let doubt = if what.resume_past { Some(Doubt::Any) } else { remembered };
+                let verdict = match (doubt, what.uuid) {
+                    (None, _) => OpenCheck::Free,
+                    (Some(_), None) => return Err(AppError::new("이어서 열 세션이 정해지지 않았습니다.")),
+                    (Some(Doubt::Any), Some(uuid)) => check(uuid, what.cwd)?,
+                    (Some(Doubt::Certain), Some(uuid)) => match check(uuid, what.cwd) {
+                        Ok(open @ OpenCheck::Blocked { reason: Refusal::OpenElsewhere }) => open,
+                        _ => OpenCheck::Free,
+                    },
+                };
+                Opened::Spawned(spawn_past(verdict, spawn)?)
+            }
+        };
+        if let Some(uuid) = what.uuid {
+            self.to_check.remove(uuid);
+        }
+        Ok(opened)
+    }
+
+    /// 주점에서 고른 세션을 기억한다.
+    fn chosen(&mut self, uuid: String) {
+        self.to_check.insert(uuid, Doubt::Any);
+    }
+
+    /// 주점을 떠날 때 열려 있는 세션들(`open`)을 기억한다. 이 앱이 열어 둔 것은 뺀다.
+    fn open_elsewhere(&mut self, open: HashSet<String>, pty_alive: impl Fn(u64) -> bool) {
+        let ours = self.open_sessions(pty_alive);
+        for uuid in open.into_iter().filter(|uuid| !ours.contains_key(uuid)) {
+            self.to_check.entry(uuid).or_insert(Doubt::Certain);
+        }
+    }
+
     /// T3 — 신규 스폰 등록(driver=label, rev=0, 양 맵 동시).
     fn register(&mut self, id: u64, project: String, uuid: String, label: String, stop: Arc<AtomicBool>) {
         self.live.insert((project.clone(), uuid.clone()), id);
@@ -204,6 +284,31 @@ pub(super) fn open_sessions(app: &AppHandle) -> Result<HashMap<String, String>, 
     let rt = claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?;
     let mgr = app.state::<SessionManager>();
     Ok(rt.open_sessions(|id| mgr.exists(id)))
+}
+
+/// The user chose this past session, and it was free: whichever tab opens it first
+/// checks it again.
+pub(super) fn remember_chosen(app: &AppHandle, uuid: String) -> Result<(), AppError> {
+    let claude = app.state::<ClaudeState>();
+    claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?.chosen(uuid);
+    Ok(())
+}
+
+/// The user leaves the tavern for a project, whose saved tabs come back with it: note the
+/// sessions that are open outside this app, so that such a tab does not open one again.
+#[tauri::command]
+pub async fn claude_note_open_elsewhere(app: AppHandle) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, sessions) = super::store::claude_dirs()?;
+        let open = core_lib::past::open_now(&core_lib::past::probe(&sessions, &HashSet::new()));
+        let claude = app.state::<ClaudeState>();
+        let mgr = app.state::<SessionManager>();
+        let mut rt = claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?;
+        rt.open_elsewhere(open, |id| mgr.exists(id));
+        Ok(())
+    })
+    .await
+    .map_err(|_| AppError::new("다른 곳에 열린 세션을 확인하지 못했습니다."))?
 }
 
 /// Result of opening a Claude session: whether we attached to an already-running
@@ -348,10 +453,9 @@ fn open_in_project(project: &str) -> AppError {
 
 /// Run `spawn` only when the past session may be opened; otherwise say why not.
 fn spawn_past<T>(
-    check: core_lib::past::OpenCheck,
+    check: OpenCheck,
     spawn: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    use core_lib::past::{OpenCheck, Refusal};
     let why = match check {
         OpenCheck::Free => return spawn(),
         OpenCheck::OpenInApp { project } => return Err(open_in_project(&project)),
@@ -368,7 +472,7 @@ fn spawn_past<T>(
             Refusal::NoTranscript => "이 폴더에서 시작한 이 세션의 기록을 찾지 못했습니다.",
         },
     };
-    Err(AppError::new(why))
+    Err(AppError::new(format!("{why} 이 탭을 닫고 주점에서 다시 열면 최신 상태로 다시 확인합니다.")))
 }
 
 /// Open a Claude session for THIS window: if its PTY is already live (another
@@ -384,7 +488,8 @@ fn spawn_past<T>(
 /// here; see [`recheck_adoptable`].
 ///
 /// `resume_past` marks a past session chosen in the tavern, which the app may have
-/// opened before. It is checked right before the spawn too (`core::past::check_past`).
+/// opened before. It is checked right before the spawn too (`core::past::check_past`),
+/// and so is one that [`ClaudeRuntime::to_check`] remembers, from whichever tab.
 ///
 /// `model`/`effort` are passed straight through to the spawn (`--model` /
 /// `--effort`), and are therefore meaningful **only on the driver path**:
@@ -417,16 +522,73 @@ pub fn claude_open_or_attach(
     let cwd = cwd.ok_or_else(|| AppError::new("Claude requires an active project"))?;
     let mut rt = claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?;
 
-    // Mirror: attach to the running PTY if this uuid is live (T1/T2 — 전이는
-    // ClaudeRuntime 순수 메서드, 승격 emit은 락 해제 후. P6-impl #1/#3/#5).
-    // 다른 프로젝트의 탭에 열려 있으면 여기서 끝난다 — 아래의 .mcp.json 등록도 하지 않는다.
-    match rt.attach_or_refuse(&project, uuid.as_deref(), &label, |id| mgr.exists(id))? {
+    let adopting = adopt.unwrap_or(false);
+    let what = Opening {
+        project: &project,
+        uuid: uuid.as_deref(),
+        cwd: &cwd,
+        label: &label,
+        resume_past: resume_past.unwrap_or(false),
+    };
+    let prepare = || {
+        // 이 프로젝트에 아카이브 지식이 있으면 .mcp.json 등록을 보장 — 새로 뜨는
+        // claude가 지식 서버(search_knowledge)를 바로 쓸 수 있게 (best-effort).
+        //
+        // /tmp 스크래치 cwd(프롬프트 정리 세션)는 제외한다: 그 디렉토리는 프로젝트가
+        // 아니라 격리용 빈 폴더이고, 등록이 성사되면 거기에 `.mcp.json`이 남는다
+        // (spec ②·survey R2-3). 지식 디렉토리가 없어 실제로도 조기 반환하겠지만,
+        // "정리 세션은 어떤 프로젝트 파일도 건드리지 않는다"는 불변식은 우연이 아니라
+        // 명시적 조건이어야 한다.
+        if !core_lib::claude_cli::is_scratch_dir(std::path::Path::new(&cwd)) {
+            crate::commands::archive::ensure_mcp_registration(&app, &cwd);
+        }
+
+        // Adopt only: the liveness verdict the picker showed was computed when the
+        // picker opened, and the user may have sat on it for minutes — long enough to
+        // go start that very session in a terminal. Re-establish it here, *after* the
+        // side work above and immediately before the spawn, so nothing runs between
+        // the check and the PTY (review #1, audit B2). The runtime lock is held
+        // throughout. One /proc pass, measured at ~0.12 s.
+        match uuid.as_deref() {
+            Some(uuid) if adopting => recheck_adoptable(&app, &project, uuid, &cwd),
+            _ => Ok(()),
+        }
+    };
+    // The same for a past session chosen in the tavern. Its window has asked already,
+    // but the screen changed and the tab was made since.
+    let check = |uuid: &str, cwd: &str| {
+        let (projects, sessions) = super::store::claude_dirs()?;
+        // No tab of this app has it open: that was settled before, under the same lock.
+        Ok(core_lib::past::check_past(&projects, uuid, cwd, None, |paths| {
+            core_lib::past::probe(&sessions, paths)
+        }))
+    };
+    // Driver: start a fresh PTY (lock held so a concurrent open can't double-start).
+    let spawn = || {
+        super::spawn::spawn_claude(
+            &app,
+            &mgr,
+            project.clone(),
+            cwd.clone(),
+            uuid.clone(),
+            name.unwrap_or_else(|| "Claude".to_string()),
+            model,
+            effort,
+            cols,
+            rows,
+        )
+    };
+    let (id, session_uuid, stop) = match rt.open(&what, |id| mgr.exists(id), prepare, check, spawn)? {
+        Opened::Spawned(spawned) => spawned,
+        // Mirror: attached to the running PTY (T1/T2 — 전이는 ClaudeRuntime 순수 메서드,
+        // 승격 emit은 락 해제 후. P6-impl #1/#3/#5).
+        //
         // NOTE: this early return skips both the adopt recheck and the un-hide
         // below, and should: attaching as a mirror means the session is already
         // running **in this app**, so it is not an external transcript being
         // taken over and cannot be a dismissed external row either. `adopt` on
         // this branch is a leftover flag from the click, not a takeover.
-        AttachLive::Attached { id, driver, rev, handoff } => {
+        Opened::Attached { id, driver, rev, handoff } => {
             let role = if driver == label { "driver" } else { "mirror" };
             let opened = ClaudeOpened {
                 id,
@@ -441,62 +603,7 @@ pub fn claude_open_or_attach(
             }
             return Ok(opened);
         }
-        AttachLive::NotLive | AttachLive::Cleaned => {}
-    }
-
-    // 이 프로젝트에 아카이브 지식이 있으면 .mcp.json 등록을 보장 — 새로 뜨는
-    // claude가 지식 서버(search_knowledge)를 바로 쓸 수 있게 (best-effort).
-    //
-    // /tmp 스크래치 cwd(프롬프트 정리 세션)는 제외한다: 그 디렉토리는 프로젝트가
-    // 아니라 격리용 빈 폴더이고, 등록이 성사되면 거기에 `.mcp.json`이 남는다
-    // (spec ②·survey R2-3). 지식 디렉토리가 없어 실제로도 조기 반환하겠지만,
-    // "정리 세션은 어떤 프로젝트 파일도 건드리지 않는다"는 불변식은 우연이 아니라
-    // 명시적 조건이어야 한다.
-    if !core_lib::claude_cli::is_scratch_dir(std::path::Path::new(&cwd)) {
-        crate::commands::archive::ensure_mcp_registration(&app, &cwd);
-    }
-
-    // Adopt only: the liveness verdict the picker showed was computed when the
-    // picker opened, and the user may have sat on it for minutes — long enough to
-    // go start that very session in a terminal. Re-establish it here, *after* the
-    // side work above and immediately before the spawn, so nothing runs between
-    // the check and the PTY (review #1, audit B2). The runtime lock is held
-    // throughout. One /proc pass, measured at ~0.12 s.
-    let adopting = adopt.unwrap_or(false);
-    if adopting {
-        if let Some(uuid) = uuid.as_deref() {
-            recheck_adoptable(&app, &project, uuid, &cwd)?;
-        }
-    }
-
-    // The same for a past session chosen in the tavern. Its window has asked already,
-    // but the screen changed and the tab was made since.
-    let check = if resume_past.unwrap_or(false) {
-        let uuid = uuid.as_deref().ok_or_else(|| AppError::new("이어서 열 세션이 정해지지 않았습니다."))?;
-        let (projects, sessions) = super::store::claude_dirs()?;
-        // No tab of this app has it open: that was settled above, under the same lock.
-        core_lib::past::check_past(&projects, uuid, &cwd, None, |paths| {
-            core_lib::past::probe(&sessions, paths)
-        })
-    } else {
-        core_lib::past::OpenCheck::Free
     };
-
-    // Driver: start a fresh PTY (lock held so a concurrent open can't double-start).
-    let (id, session_uuid, stop) = spawn_past(check, || {
-        super::spawn::spawn_claude(
-            &app,
-            &mgr,
-            project.clone(),
-            cwd,
-            uuid,
-            name.unwrap_or_else(|| "Claude".to_string()),
-            model,
-            effort,
-            cols,
-            rows,
-        )
-    })?;
     // Adopting a session the user had deleted spends the dismissal: they just
     // reopened it, so it belongs in the normal list again (`core::hidden`).
     // Only after the spawn actually succeeded — a refused adopt must leave the
@@ -881,7 +988,6 @@ mod transition_tests {
     /// 띄우기 직전의 확인이 막으면 claude를 띄우지 않고, 열 수 있을 때만 한 번 띄운다.
     #[test]
     fn a_past_session_that_may_not_be_opened_is_not_spawned() {
-        use core_lib::past::{OpenCheck, Refusal};
         let spawned = std::cell::Cell::new(0);
         let open = |check| {
             spawn_past(check, || {
@@ -950,5 +1056,105 @@ mod transition_tests {
             Ok(AttachLive::Attached { id: 1, .. })
         ));
         assert_eq!(rt.by_id[&1].attached, vec!["main", "popout"]);
+    }
+
+    /// 무엇을 했는지 적으며 연다. `check`가 확인의 답이다.
+    fn open_with(
+        rt: &mut ClaudeRuntime,
+        what: &Opening,
+        check: OpenCheck,
+    ) -> (Result<Opened<()>, AppError>, Vec<String>) {
+        let did = std::cell::RefCell::new(Vec::new());
+        let note = |what: String| did.borrow_mut().push(what);
+        let opened = rt.open(
+            what,
+            |_| true,
+            || {
+                note("prepare".into());
+                Ok(())
+            },
+            |uuid, cwd| {
+                note(format!("check {uuid} in {cwd}"));
+                Ok(check)
+            },
+            || {
+                note("spawn".into());
+                Ok(())
+            },
+        );
+        (opened, did.into_inner())
+    }
+
+    fn opening(resume_past: bool) -> Opening<'static> {
+        Opening { project: "/p", uuid: Some("u1"), cwd: "/started", label: "main", resume_past }
+    }
+
+    const ELSEWHERE: OpenCheck = OpenCheck::Blocked { reason: Refusal::OpenElsewhere };
+    const UNSURE: OpenCheck = OpenCheck::Blocked { reason: Refusal::Undecidable };
+
+    /// 화면이 부탁했거나 주점에서 고른 세션이면, 시작한 폴더로 확인한 바로 뒤에 띄운다.
+    /// 다른 세션은 확인하지 않는다.
+    #[test]
+    fn a_past_session_is_checked_in_its_own_folder_right_before_the_spawn() {
+        let checked = ["prepare", "check u1 in /started", "spawn"];
+        let mut rt = ClaudeRuntime::default();
+        assert_eq!(open_with(&mut rt, &opening(true), OpenCheck::Free).1, checked, "asked by the tab");
+
+        rt.chosen("u1".into());
+        assert_eq!(open_with(&mut rt, &opening(false), OpenCheck::Free).1, checked, "remembered");
+        // 열렸으므로 이제 앱의 다른 세션과 같다.
+        assert_eq!(open_with(&mut rt, &opening(false), UNSURE).1, ["prepare", "spawn"]);
+    }
+
+    /// 고른 세션은 어느 탭에서 열든, 열릴 때까지 되풀이해 확인한다.
+    #[test]
+    fn a_chosen_session_that_was_refused_is_checked_again() {
+        let mut rt = ClaudeRuntime::default();
+        rt.chosen("u1".into());
+        for check in [ELSEWHERE, UNSURE, ELSEWHERE] {
+            let (opened, did) = open_with(&mut rt, &opening(false), check);
+            let Err(e) = opened else { panic!("막힌 세션을 띄웠다") };
+            assert!(e.message.contains("주점에서 다시 열면"), "{}", e.message);
+            assert_eq!(did, ["prepare", "check u1 in /started"]);
+        }
+        // 띄우다 실패해도 연 것이 아니다.
+        let failed = rt.open(&opening(false), |_| true, || Ok(()), |_, _| Ok(OpenCheck::Free), || {
+            Err::<(), _>(AppError::new("no claude"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(rt.to_check.get("u1"), Some(&Doubt::Any));
+
+        // 이미 열린 탭에 붙으면 더 확인할 것이 없다.
+        rt.register(1, "/p".into(), "u1".into(), "main".into(), Arc::new(AtomicBool::new(false)));
+        let (opened, did) = open_with(&mut rt, &opening(false), UNSURE);
+        assert!(matches!(opened, Ok(Opened::Attached { id: 1, .. })) && did.is_empty());
+        assert!(rt.to_check.is_empty());
+    }
+
+    /// 다른 프로젝트의 탭에 열려 있으면 준비도, 확인도, 띄우기도 하지 않는다.
+    #[test]
+    fn nothing_is_done_for_a_session_open_in_another_project() {
+        let (mut rt, _s) = rt_with(1, "/q", "u1", "main");
+        let (opened, did) = open_with(&mut rt, &opening(true), OpenCheck::Free);
+        assert!(opened.is_err_and(|e| e.message.contains("/q")));
+        assert!(did.is_empty(), "{did:?}");
+    }
+
+    /// 주점을 떠날 때 다른 곳에 열려 있던 세션은 그것이 확실한 동안만 막는다. 앱이 열어 둔
+    /// 세션은 적지 않고, 고른 세션의 확인을 느슨하게 하지 않는다.
+    #[test]
+    fn a_session_open_outside_is_refused_only_while_that_is_certain() {
+        let (mut rt, _s) = rt_with(1, "/q", "ours", "main");
+        rt.chosen("chosen".into());
+        rt.open_elsewhere(["u1", "ours", "chosen"].map(String::from).into(), |_| true);
+        assert_eq!(
+            rt.to_check,
+            HashMap::from([("u1".into(), Doubt::Certain), ("chosen".into(), Doubt::Any)])
+        );
+
+        assert!(open_with(&mut rt, &opening(false), ELSEWHERE).0.is_err());
+        assert!(open_with(&mut rt, &opening(false), ELSEWHERE).0.is_err(), "still");
+        assert!(open_with(&mut rt, &opening(false), UNSURE).0.is_ok());
+        assert!(!rt.to_check.contains_key("u1"));
     }
 }

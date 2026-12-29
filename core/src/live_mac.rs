@@ -3,7 +3,9 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::jsonl::find_session_jsonl;
 use crate::live::{is_uuid_shaped, ProcInfo, ProcScan};
 use crate::session_registry::{proc_start_ms, SessionFile};
 
@@ -13,6 +15,11 @@ pub const ELSEWHERE: u32 = 0;
 
 /// The search tools that the CLI's own file runs as, by their `argv[0]`.
 const TOOLS: [&str; 3] = ["ugrep", "bfs", "rg"];
+
+/// How long after its start a `claude -c` may still be reading the session it continues,
+/// in seconds. Without an end, one that was cleared since would count as that until the
+/// user types into it.
+const READING: u64 = 5 * 60;
 
 /// One running program. `None` is what could not be read, not what is absent.
 #[derive(Debug, Clone)]
@@ -137,13 +144,25 @@ mod mac {
 }
 
 /// The input of [`crate::live::LiveProbe::classify`], from the running programs and
-/// the CLI's own `<pid>.json` files in `sessions_dir`.
+/// the CLI's own `<pid>.json` files in `sessions_dir`. The transcripts are in the
+/// folder `projects` next to it.
 ///
 /// Every `cwd` in the result went through `scope`, so the `cwd` given to `classify`
 /// must have gone through it too. No `claude` in it has a start time: one that has
 /// not said which session it is on may still open one that ended before it started,
 /// so it blocks every session of its scope.
 pub fn scan_from(
+    procs: io::Result<Vec<MacProc>>,
+    sessions_dir: &Path,
+    scope: impl Fn(&Path) -> PathBuf,
+) -> ProcScan {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    scan_at(now, procs, sessions_dir, scope)
+}
+
+/// [`scan_from`] at `now`, in unix seconds.
+pub(crate) fn scan_at(
+    now: u64,
     procs: io::Result<Vec<MacProc>>,
     sessions_dir: &Path,
     scope: impl Fn(&Path) -> PathBuf,
@@ -161,14 +180,26 @@ pub fn scan_from(
     for file in files.iter().filter(|f| !is_here(f)) {
         add(ELSEWHERE, None, Some(vec!["--session-id".into(), file.session_id.clone()]));
     }
+    let projects = sessions_dir.with_file_name("projects");
     for p in procs {
-        let claude = is_claude(&p);
-        let Some(mut argv) = p.argv else {
-            // Another user's program: the file it runs tells that it is no `claude`.
-            if claude || p.exe.is_none() {
-                add(p.pid, None, None);
+        // What the CLI wrote a file for is a `claude`, whatever name it goes by.
+        let file = files.iter().find(|f| {
+            let start = || f.proc_start.as_deref().and_then(proc_start_ms);
+            is_here(f) && f.pid == p.pid && p.started.is_some() && start().map(|ms| ms as u64 / 1000) == p.started
+        });
+        let claude = file.is_some() || is_claude(&p);
+        // What a command line that cannot be read says is not known either.
+        let continues = p.argv.as_ref().map_or(Some(Continues::Picked), |argv| continues(argv));
+        let mut argv = match p.argv {
+            Some(argv) => argv,
+            None if file.is_some() => Vec::new(),
+            None => {
+                // Another user's program: the file it runs tells that it is no `claude`.
+                if claude || p.exe.is_none() {
+                    add(p.pid, None, None);
+                }
+                continue;
             }
-            continue;
         };
         if !claude {
             add(p.pid, p.cwd, Some(argv));
@@ -178,16 +209,22 @@ pub fn scan_from(
         argv.splice(..argv.len().min(1), ["claude".to_string()]);
         // A folder that is gone does not say any more which repository it was in.
         let cwd = p.cwd.filter(|dir| dir.is_dir()).map(|dir| scope(&dir));
-        let file = files.iter().find(|f| {
-            let start = f.proc_start.as_deref().and_then(proc_start_ms);
-            is_here(f) && f.pid == p.pid && start.is_some() && start.map(|ms| ms as u64 / 1000) == p.started
-        });
-        match file.filter(|f| is_uuid_shaped(&f.session_id)) {
-            // The command line keeps the session it was started with, also after a switch.
-            Some(f) => argv.extend(["--session-id".to_string(), f.session_id.clone()]),
-            // It may have switched from the one on its command line already.
-            None => add(p.pid, cwd.clone(), Some(vec!["claude".into()])),
+        let said = file.map(|f| f.session_id.as_str()).filter(|id| is_uuid_shaped(id));
+        // Until it has read the session it continues, its file has a new id, under which
+        // nothing is written.
+        let may_be_reading = match continues {
+            None => false,
+            Some(Continues::Last) => p.started.is_none_or(|at| now.saturating_sub(at) < READING),
+            Some(Continues::Picked) => true,
+        };
+        let settled =
+            said.is_some_and(|id| !may_be_reading || matches!(find_session_jsonl(&projects, id), Ok(Some(_))));
+        if !settled {
+            // It may be on another one than its command line and its file say.
+            add(p.pid, cwd.clone(), Some(vec!["claude".into()]));
         }
+        // The command line keeps the session it was started with, also after a switch.
+        argv.extend(said.into_iter().flat_map(|id| ["--session-id".to_string(), id.to_string()]));
         add(p.pid, cwd, Some(argv));
     }
     scan
@@ -206,6 +243,44 @@ fn is_claude(p: &MacProc) -> bool {
         .into_iter()
         .flatten()
         .any(|f| is(f, "claude") || f.parent().is_some_and(|d| d.ends_with("claude/versions")))
+}
+
+/// How a command line continues a session without saying its id.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Continues {
+    /// The folder's last one (`-c`).
+    Last,
+    /// The one the user picks, or that a name or a file stands for (`--resume`).
+    Picked,
+}
+
+fn continues(argv: &[String]) -> Option<Continues> {
+    let mut found = None;
+    let mut args = argv.iter().skip(1).map(String::as_str).take_while(|a| *a != "--").peekable();
+    while let Some(arg) = args.next() {
+        let value = if let Some(long) = arg.strip_prefix("--") {
+            if long == "continue" {
+                found = Some(Continues::Last);
+            }
+            long.strip_prefix("resume").filter(|v| v.is_empty() || v.starts_with('='))
+        } else if let Some(short) = arg.strip_prefix('-') {
+            // Short ones can be joined: `-pc` is `-p -c`, and `-r<id>` is `-r <id>`. What
+            // follows any other one may be its value.
+            let rest = short.trim_start_matches(['p', 'c']);
+            if short[..short.len() - rest.len()].contains('c') {
+                found = Some(Continues::Last);
+            }
+            rest.strip_prefix('r')
+        } else {
+            None
+        };
+        let Some(value) = value.map(|v| v.trim_start_matches('=')) else { continue };
+        let id = if value.is_empty() { args.peek().copied().unwrap_or_default() } else { value };
+        if !is_uuid_shaped(id) {
+            return Some(Continues::Picked);
+        }
+    }
+    found
 }
 
 /// Is the file's `pid` one of this machine's? An older CLI does not say.
@@ -282,6 +357,43 @@ pub(crate) mod tests {
         // Installed with npm: node runs it.
         assert_eq!(with(&|p| p.exe = Some("/usr/local/bin/node".into())), Liveness::Unknown, "run by node");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 이름이 claude가 아니어도 `claude/versions`의 파일이면 Claude다
+    #[test]
+    fn a_program_run_from_the_folder_of_the_versions_is_a_claude() {
+        let versioned = MacProc {
+            exe: Some("/Users/u/.local/share/claude/versions/2.1.358".into()),
+            argv: Some(vec!["2.1.358".into()]),
+            ..claude(101, Path::new("/"), &[])
+        };
+        assert!(is_claude(&versioned));
+        assert!(!is_claude(&MacProc { exe: Some("/opt/node/versions/2.1.358".into()), ..versioned }));
+    }
+
+    /// 어느 세션을 이을지 말하지 않는 명령줄을, 붙여 쓴 짧은 옵션과 id가 있는 것과 가려낸다
+    #[test]
+    fn a_command_line_that_continues_a_session_without_its_id() {
+        const ID: &str = "aaaaaaaa-1111-2222-3333-444444444444";
+        let how = |args: &str| {
+            let argv: Vec<String> = format!("claude {args}").split(' ').map(|a| a.replace("ID", ID)).collect();
+            continues(&argv)
+        };
+        for args in ["-c", "--continue", "-pc", "-cp", "--model opus -c", "-c --fork-session"] {
+            assert_eq!(how(args), Some(Continues::Last), "{args}");
+        }
+        for args in [
+            "-r", "--resume", "-pr", "-cr", "-r -c", "-c -r", "--resume --model opus", "-r word", "--resume=word",
+            "-rword", "--resume /a/ID.jsonl",
+        ] {
+            assert_eq!(how(args), Some(Continues::Picked), "{args}");
+        }
+        for args in [
+            "", "-p", "--resume ID", "--resume=ID", "-r ID", "-rID", "-r=ID", "-pr ID", "--session-id ID", "-dc",
+            "--model opus", "-p -- -c", "word", "--resume-later",
+        ] {
+            assert_eq!(how(args), None, "{args}");
+        }
     }
 
     /// 도는 프로그램에서 실행 파일, 명령줄, 폴더, 시작 시각을 읽고, 끝난 프로그램은 넣지 않는다

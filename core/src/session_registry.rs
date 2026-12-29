@@ -1062,6 +1062,49 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// 지난 세션의 테이블도 서브에이전트가 더 나중에 고친 저장소다
+    #[test]
+    fn the_table_of_a_past_session_counts_what_its_subagents_edited() {
+        let base = temp("tables-subagent");
+        let (own, delegated) = (base.join("own"), base.join("delegated"));
+        repo(&own);
+        repo(&delegated);
+        let main = base.join(format!("projects/-started-here/{A}.jsonl"));
+        edits(&main, A, None, &[(10, &own.join("a.rs"))]);
+        subagent(&base, A, "a1", 20, &delegated.join("a.rs"));
+
+        let started = base.join("started-here");
+        let (tables, _) = tables_of(&base.join("projects"), &[(&main, started.to_str().unwrap())], &own);
+        assert_eq!(tables, [delegated.to_string_lossy()]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 지워진 worktree가 어느 저장소의 것이었는지는 도는 세션과 지난 세션의 목록이 서로에게서 안다
+    #[test]
+    fn a_removed_worktree_seen_by_one_list_is_known_to_the_other() {
+        for past_first in [true, false] {
+            let base = temp("tables-shared");
+            let (original, outer) = (base.join("original"), base.join("outer"));
+            let worktree = outer.join("feature");
+            repo(&original);
+            repo(&outer);
+            git(&original, &["worktree", "add", "-q", "-b", "feature", worktree.to_str().unwrap()]);
+            session_file(&base, 101, A, None);
+            let main = base.join(format!("projects/-started-here/{A}.jsonl"));
+            edits(&main, A, None, &[(10, &worktree.join("a.rs"))]);
+
+            let started = base.join("started-here");
+            let past = || tables_of(&base.join("projects"), &[(&main, started.to_str().unwrap())], &started).0.remove(0);
+            let running = || list(&base, |_, _| true).remove(0).repo;
+            let (first, second): (&dyn Fn() -> String, &dyn Fn() -> String) =
+                if past_first { (&past, &running) } else { (&running, &past) };
+            assert_eq!(first(), original.to_string_lossy());
+            std::fs::remove_dir_all(&worktree).unwrap();
+            assert_eq!(second(), original.to_string_lossy(), "past first: {past_first}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
     /// 작업 요약은 그 세션에 마지막으로 입력한 글이다
     #[test]
     fn the_work_summary_is_what_was_last_typed_into_the_session() {
