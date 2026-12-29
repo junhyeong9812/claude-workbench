@@ -99,6 +99,14 @@ mod tests {
         assert_eq!(answer("again", &again), None, "called again, not answered yet");
     }
 
+    /// 중단되어도 그 전에 남긴 글은 남는다
+    #[test]
+    fn what_was_said_before_an_interruption_is_kept() {
+        let lines = [asked("찾아 줘"), says("한 곳을 찾았습니다"), asked("[Request interrupted by user]")];
+        let record = read("interrupted", "agent-a1.jsonl", &lines).unwrap();
+        assert_eq!(record.last_answer.as_deref(), Some("한 곳을 찾았습니다"));
+    }
+
     /// 워크플로가 띄운 서브에이전트의 기록도 읽는다
     #[test]
     fn a_subagent_started_by_a_workflow_is_read_too() {

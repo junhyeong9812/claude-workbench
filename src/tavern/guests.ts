@@ -55,6 +55,8 @@ export interface Guests {
   list(): Guest[];
   /** 아직 떠나지 않은 세션 전부. 의자가 없는 이와 한 번 빠진 이도 들어 있다. */
   sessions(): RunningSession[];
+  /** 세션의 프로젝트의 색. 의자가 없는 이와 걸어 나가는 이의 색도 있고, 사라진 이의 색은 없다. */
+  cloakOf(id: string): Cloak | undefined;
   /** `TABLES`와 같은 차례의 테이블 넷. 아무도 쓰지 않으면 null. */
   tables(): (Table | null)[];
   /** 카운터를 함께 쓰는 프로젝트들과, 카운터 의자 수를 넘은 세션의 수. */
@@ -388,6 +390,7 @@ export function createGuests(): Guests {
     },
     list: () => [...walkers.values()].filter((w) => !w.out).map(({ id, session, at, lift, facing, act, step, mark, job, hair, cloak }) => ({ id, session, at, lift, facing, act, step, mark, job: lookOf(session.repo).job ?? job, hair, cloak })),
     sessions: () => present().map((w) => w.session),
+    cloakOf: (id) => walkers.get(id)?.cloak,
     tables: () => tables.map((t, place) => t && { ...t, extra: Math.max(0, present().filter((w) => w.place === place).length - t.seats) }),
     counter() {
       const group = present().filter((w) => w.place === COUNTER);

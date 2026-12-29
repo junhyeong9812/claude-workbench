@@ -1221,6 +1221,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// 세션의 기록을 찾다가 실패한 세션은 맡긴 일이 없는 것이 아니라 읽지 못했다고 알린다
+    #[test]
+    fn a_session_whose_transcript_could_not_be_looked_for_says_so() {
+        let base = temp("agent-lookup-failed");
+        session_file(&base, 101, A, None);
+        // Not a folder, so it cannot be searched.
+        std::fs::remove_dir(base.join("projects")).unwrap();
+        std::fs::write(base.join("projects"), "").unwrap();
+        let l = list(&base, |_, _| true);
+        assert_eq!(l.iter().map(|s| (s.pid, s.subagents_error.is_some())).collect::<Vec<_>>(), [(101, true)]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// 설명 파일이 없거나 깨진 서브에이전트 하나가 나머지를 가리지 않는다
     #[test]
     fn a_broken_subagent_meta_does_not_hide_the_others() {

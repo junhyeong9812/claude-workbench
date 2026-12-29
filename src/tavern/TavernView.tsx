@@ -170,7 +170,7 @@ export function TavernView() {
           owner={ledger.owner}
           failed={reading.state === "failed" ? reading.why : null}
           onClose={() => setLedger(null)}
-          cloak={guests.list().find((g) => g.id === ledger.owner)?.cloak}
+          cloak={guests.cloakOf(ledger.owner)}
           pressedX={ledger.pressedX}
           from={ledger.from}
         />

@@ -165,3 +165,40 @@ it("그림을 누르지 않아도 세션 목록에서 수첩을 열 수 있고, 
   close();
   expect(document.activeElement).toBe(document.querySelector(".tavern-plate:not([hidden])"));
 });
+
+it("조회가 실패하면 열린 수첩도 읽지 못했다고 알린다", async () => {
+  vi.useFakeTimers();
+  try {
+    await reopen(SESSIONS);
+    act(() => document.querySelector<HTMLElement>(".tavern-list button")!.click());
+    expect(ledger()).not.toContain("읽지 못했습니다");
+    invoke.mockRejectedValue("Permission denied");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(2500)));
+    expect(ledger()).toContain("읽지 못했습니다");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("수첩의 색은 의자가 없거나 떠난 모험가의 것도 그 프로젝트의 색이다", async () => {
+  vi.useFakeTimers();
+  try {
+    const nine = Array.from({ length: 9 }, (_, i) => session(`세션${i}`, "할 일"));
+    await reopen(nine);
+    const color = () => document.querySelector<HTMLElement>("dialog header i")!.style.background;
+    const ledgers = [...document.querySelectorAll<HTMLElement>(".tavern-list button")].map((b) => {
+      act(() => b.click());
+      const seen = color();
+      close();
+      return seen;
+    });
+    expect(ledgers).toHaveLength(9);
+    expect(new Set(ledgers).size).toBe(1);
+    act(() => document.querySelector<HTMLElement>(".tavern-list button")!.click());
+    await leaveOnly([]);
+    expect(ledger()).toContain("세션이 끝났습니다");
+    expect(color()).toBe(ledgers[0]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

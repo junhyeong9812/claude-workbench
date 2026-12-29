@@ -6671,6 +6671,7 @@ button.tavern-plate {
 }
 .tavern-ledger-row canvas {
   grid-row: span 2;
+  image-rendering: pixelated;
 }
 .tavern-ledger-row:hover {
   background: var(--bg-hover);
@@ -6712,6 +6713,19 @@ button.tavern-plate {
 }
 .tavern-ledger-stopped {
   color: var(--st-fail);
+}
+/* 펼친 줄의 바탕에서는 흐린 글과 상태의 색이 잘 읽히지 않는다 */
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-notes {
+  color: var(--fg);
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-running {
+  color: color-mix(in srgb, var(--st-warn) 50%, var(--fg));
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-finished {
+  color: color-mix(in srgb, var(--st-ok) 50%, var(--fg));
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-stopped {
+  color: color-mix(in srgb, var(--st-fail) 50%, var(--fg));
 }
 .tavern-ledger-record {
   margin: 2px 0 10px 16px;
