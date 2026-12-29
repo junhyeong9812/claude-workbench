@@ -250,7 +250,8 @@ fn is_claude(p: &MacProc) -> bool {
 enum Continues {
     /// The folder's last one (`-c`).
     Last,
-    /// The one the user picks, or that a name or a file stands for (`--resume`).
+    /// The one the user picks, or that a name, a file or a pull request stands for
+    /// (`--resume`, `--from-pr`).
     Picked,
 }
 
@@ -261,6 +262,9 @@ fn continues(argv: &[String]) -> Option<Continues> {
         let value = if let Some(long) = arg.strip_prefix("--") {
             if long == "continue" {
                 found = Some(Continues::Last);
+            }
+            if long == "from-pr" || long.starts_with("from-pr=") {
+                return Some(Continues::Picked);
             }
             long.strip_prefix("resume").filter(|v| v.is_empty() || v.starts_with('='))
         } else if let Some(short) = arg.strip_prefix('-') {
@@ -384,13 +388,14 @@ pub(crate) mod tests {
         }
         for args in [
             "-r", "--resume", "-pr", "-cr", "-r -c", "-c -r", "--resume --model opus", "-r word", "--resume=word",
-            "-rword", "--resume /a/ID.jsonl",
+            "-rword", "--resume /a/ID.jsonl", "--from-pr", "--from-pr 12", "--from-pr=12", "-c --from-pr",
         ] {
             assert_eq!(how(args), Some(Continues::Picked), "{args}");
         }
         for args in [
             "", "-p", "--resume ID", "--resume=ID", "-r ID", "-rID", "-r=ID", "-pr ID", "--session-id ID", "-dc",
             "--model opus", "-p -- -c", "word", "--resume-later",
+            "--from-pr-later", "--from", "from-pr",
         ] {
             assert_eq!(how(args), None, "{args}");
         }
