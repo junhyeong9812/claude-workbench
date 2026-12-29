@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use core_lib::live::LiveProbe;
 use core_lib::past::{OpenCheck, Refusal};
 use core_lib::SessionManager;
 use serde::Serialize;
@@ -61,6 +62,20 @@ struct Opening<'a> {
     label: &'a str,
     /// 화면이 확인을 부탁했다.
     resume_past: bool,
+}
+
+impl<'a> Opening<'a> {
+    /// 화면이 보낸 인자에서. 폴더가 없으면 열 수 없다.
+    fn asked(
+        project: &'a str,
+        uuid: Option<&'a str>,
+        cwd: Option<&'a str>,
+        label: &'a str,
+        resume_past: Option<bool>,
+    ) -> Result<Self, AppError> {
+        let cwd = cwd.ok_or_else(|| AppError::new("Claude requires an active project"))?;
+        Ok(Opening { project, uuid, cwd, label, resume_past: resume_past.unwrap_or(false) })
+    }
 }
 
 /// [`ClaudeRuntime::open`]의 결과.
@@ -191,15 +206,18 @@ impl ClaudeRuntime {
         Ok(opened)
     }
 
-    /// 주점에서 고른 세션을 기억한다.
-    fn chosen(&mut self, uuid: String) {
-        self.to_check.insert(uuid, Doubt::Any);
+    /// 주점에서 고른 세션의 답(`check`)을 돌려준다. 열 수 있으면 그 세션을 기억한다.
+    fn chosen(&mut self, uuid: String, check: OpenCheck) -> OpenCheck {
+        if check == OpenCheck::Free {
+            self.to_check.insert(uuid, Doubt::Any);
+        }
+        check
     }
 
-    /// 주점을 떠날 때 열려 있는 세션들(`open`)을 기억한다. 이 앱이 열어 둔 것은 뺀다.
-    fn open_elsewhere(&mut self, open: HashSet<String>, pty_alive: impl Fn(u64) -> bool) {
+    /// 주점을 떠날 때 돌고 있는 것(`probe`)이 열어 둔 세션들을 기억한다. 이 앱이 열어 둔 것은 뺀다.
+    fn open_elsewhere(&mut self, probe: &LiveProbe, pty_alive: impl Fn(u64) -> bool) {
         let ours = self.open_sessions(pty_alive);
-        for uuid in open.into_iter().filter(|uuid| !ours.contains_key(uuid)) {
+        for uuid in core_lib::past::open_now(probe).into_iter().filter(|uuid| !ours.contains_key(uuid)) {
             self.to_check.entry(uuid).or_insert(Doubt::Certain);
         }
     }
@@ -286,12 +304,12 @@ pub(super) fn open_sessions(app: &AppHandle) -> Result<HashMap<String, String>, 
     Ok(rt.open_sessions(|id| mgr.exists(id)))
 }
 
-/// The user chose this past session, and it was free: whichever tab opens it first
-/// checks it again.
-pub(super) fn remember_chosen(app: &AppHandle, uuid: String) -> Result<(), AppError> {
+/// The answer for the past session that the user chose. One that is free is remembered:
+/// whichever tab opens it first checks it again.
+pub(super) fn chosen(app: &AppHandle, uuid: String, check: OpenCheck) -> Result<OpenCheck, AppError> {
     let claude = app.state::<ClaudeState>();
-    claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?.chosen(uuid);
-    Ok(())
+    let mut rt = claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?;
+    Ok(rt.chosen(uuid, check))
 }
 
 /// The user leaves the tavern for a project, whose saved tabs come back with it: note the
@@ -300,11 +318,11 @@ pub(super) fn remember_chosen(app: &AppHandle, uuid: String) -> Result<(), AppEr
 pub async fn claude_note_open_elsewhere(app: AppHandle) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let (_, sessions) = super::store::claude_dirs()?;
-        let open = core_lib::past::open_now(&core_lib::past::probe(&sessions, &HashSet::new()));
+        let probe = core_lib::past::probe(&sessions, &HashSet::new());
         let claude = app.state::<ClaudeState>();
         let mgr = app.state::<SessionManager>();
         let mut rt = claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?;
-        rt.open_elsewhere(open, |id| mgr.exists(id));
+        rt.open_elsewhere(&probe, |id| mgr.exists(id));
         Ok(())
     })
     .await
@@ -519,17 +537,10 @@ pub fn claude_open_or_attach(
     rows: u16,
 ) -> Result<ClaudeOpened, AppError> {
     let label = window.label().to_string();
-    let cwd = cwd.ok_or_else(|| AppError::new("Claude requires an active project"))?;
+    let what = Opening::asked(&project, uuid.as_deref(), cwd.as_deref(), &label, resume_past)?;
     let mut rt = claude.rt.lock().map_err(|_| AppError::new("Claude state unavailable"))?;
 
     let adopting = adopt.unwrap_or(false);
-    let what = Opening {
-        project: &project,
-        uuid: uuid.as_deref(),
-        cwd: &cwd,
-        label: &label,
-        resume_past: resume_past.unwrap_or(false),
-    };
     let prepare = || {
         // 이 프로젝트에 아카이브 지식이 있으면 .mcp.json 등록을 보장 — 새로 뜨는
         // claude가 지식 서버(search_knowledge)를 바로 쓸 수 있게 (best-effort).
@@ -539,8 +550,8 @@ pub fn claude_open_or_attach(
         // (spec ②·survey R2-3). 지식 디렉토리가 없어 실제로도 조기 반환하겠지만,
         // "정리 세션은 어떤 프로젝트 파일도 건드리지 않는다"는 불변식은 우연이 아니라
         // 명시적 조건이어야 한다.
-        if !core_lib::claude_cli::is_scratch_dir(std::path::Path::new(&cwd)) {
-            crate::commands::archive::ensure_mcp_registration(&app, &cwd);
+        if !core_lib::claude_cli::is_scratch_dir(std::path::Path::new(what.cwd)) {
+            crate::commands::archive::ensure_mcp_registration(&app, what.cwd);
         }
 
         // Adopt only: the liveness verdict the picker showed was computed when the
@@ -550,7 +561,7 @@ pub fn claude_open_or_attach(
         // the check and the PTY (review #1, audit B2). The runtime lock is held
         // throughout. One /proc pass, measured at ~0.12 s.
         match uuid.as_deref() {
-            Some(uuid) if adopting => recheck_adoptable(&app, &project, uuid, &cwd),
+            Some(uuid) if adopting => recheck_adoptable(&app, &project, uuid, what.cwd),
             _ => Ok(()),
         }
     };
@@ -569,7 +580,7 @@ pub fn claude_open_or_attach(
             &app,
             &mgr,
             project.clone(),
-            cwd.clone(),
+            what.cwd.to_string(),
             uuid.clone(),
             name.unwrap_or_else(|| "Claude".to_string()),
             model,
@@ -1100,7 +1111,7 @@ mod transition_tests {
         let mut rt = ClaudeRuntime::default();
         assert_eq!(open_with(&mut rt, &opening(true), OpenCheck::Free).1, checked, "asked by the tab");
 
-        rt.chosen("u1".into());
+        rt.chosen("u1".into(), OpenCheck::Free);
         assert_eq!(open_with(&mut rt, &opening(false), OpenCheck::Free).1, checked, "remembered");
         // 열렸으므로 이제 앱의 다른 세션과 같다.
         assert_eq!(open_with(&mut rt, &opening(false), UNSURE).1, ["prepare", "spawn"]);
@@ -1110,7 +1121,7 @@ mod transition_tests {
     #[test]
     fn a_chosen_session_that_was_refused_is_checked_again() {
         let mut rt = ClaudeRuntime::default();
-        rt.chosen("u1".into());
+        rt.chosen("u1".into(), OpenCheck::Free);
         for check in [ELSEWHERE, UNSURE, ELSEWHERE] {
             let (opened, did) = open_with(&mut rt, &opening(false), check);
             let Err(e) = opened else { panic!("막힌 세션을 띄웠다") };
@@ -1144,17 +1155,47 @@ mod transition_tests {
     /// 세션은 적지 않고, 고른 세션의 확인을 느슨하게 하지 않는다.
     #[test]
     fn a_session_open_outside_is_refused_only_while_that_is_certain() {
-        let (mut rt, _s) = rt_with(1, "/q", "ours", "main");
-        rt.chosen("chosen".into());
-        rt.open_elsewhere(["u1", "ours", "chosen"].map(String::from).into(), |_| true);
-        assert_eq!(
-            rt.to_check,
-            HashMap::from([("u1".into(), Doubt::Certain), ("chosen".into(), Doubt::Any)])
-        );
+        let [outside, ours, chosen] = [1, 2, 3].map(|n| format!("{n}aaaaaaa-1111-2222-3333-444444444444"));
+        let (mut rt, _s) = rt_with(1, "/q", &ours, "main");
+        rt.chosen(chosen.clone(), OpenCheck::Free);
+        let procs = [&outside, &ours, &chosen].map(|uuid| core_lib::live::ProcInfo {
+            pid: 101,
+            cwd: None,
+            argv: ["claude", "--resume", uuid].map(String::from).into(),
+            opaque: false,
+            started: None,
+        });
+        let scan = core_lib::live::ProcScan { procs: procs.into(), ok: true };
+        rt.open_elsewhere(&LiveProbe { scan, holders: HashSet::new() }, |_| true);
+        assert_eq!(rt.to_check, HashMap::from([(outside.clone(), Doubt::Certain), (chosen, Doubt::Any)]));
 
-        assert!(open_with(&mut rt, &opening(false), ELSEWHERE).0.is_err());
-        assert!(open_with(&mut rt, &opening(false), ELSEWHERE).0.is_err(), "still");
-        assert!(open_with(&mut rt, &opening(false), UNSURE).0.is_ok());
-        assert!(!rt.to_check.contains_key("u1"));
+        let what = Opening { uuid: Some(&outside), ..opening(false) };
+        assert!(open_with(&mut rt, &what, ELSEWHERE).0.is_err());
+        assert!(open_with(&mut rt, &what, ELSEWHERE).0.is_err(), "still");
+        assert!(open_with(&mut rt, &what, UNSURE).0.is_ok());
+        assert!(!rt.to_check.contains_key(&outside));
+    }
+
+    /// 화면이 보낸 폴더와 확인의 부탁이 그대로 넘어간다. 폴더가 없으면 열지 않는다.
+    #[test]
+    fn what_the_tab_asks_for_reaches_the_opening() {
+        let asked = |cwd, resume_past| Opening::asked("/p", Some("u1"), cwd, "main", resume_past);
+        let Ok(what) = asked(Some("/started"), Some(true)) else { panic!("폴더가 있는데 거절했다") };
+        assert_eq!((what.project, what.uuid, what.cwd, what.label), ("/p", Some("u1"), "/started", "main"));
+        assert!(what.resume_past);
+        assert!(asked(Some("/started"), None).is_ok_and(|what| !what.resume_past));
+        assert!(asked(None, Some(true)).is_err());
+    }
+
+    /// 고른 세션은 열 수 있다고 답할 때만 기억하고, 답은 바꾸지 않는다.
+    #[test]
+    fn only_a_chosen_session_that_is_free_is_remembered() {
+        let mut rt = ClaudeRuntime::default();
+        for check in [ELSEWHERE, UNSURE, OpenCheck::OpenInApp { project: "/q".into() }] {
+            assert_eq!(rt.chosen("u1".into(), check.clone()), check);
+        }
+        assert!(rt.to_check.is_empty());
+        assert_eq!(rt.chosen("u1".into(), OpenCheck::Free), OpenCheck::Free);
+        assert_eq!(rt.to_check, HashMap::from([("u1".into(), Doubt::Any)]));
     }
 }

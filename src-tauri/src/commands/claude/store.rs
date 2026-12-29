@@ -269,10 +269,7 @@ pub async fn claude_check_past(
             core_lib::past::probe(&sessions, paths)
         });
         // Before the answer: the screen may change as soon as it is there.
-        if check == core_lib::past::OpenCheck::Free {
-            super::runtime::remember_chosen(&app, uuid)?;
-        }
-        Ok(check)
+        super::runtime::chosen(&app, uuid, check)
     })
     .await
     .map_err(|_| AppError::new("세션을 확인하는 일이 중간에 멈췄습니다."))?
