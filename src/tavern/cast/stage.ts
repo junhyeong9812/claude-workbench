@@ -1,7 +1,7 @@
 // 찍은 점그림을 장면에 세운다. 같은 모습은 한 번만 찍어 두고 다시 쓴다.
 import { BOTTLES, CLOAKS, FIRE, PLASTER } from "../colors";
 import type { Guest } from "../guests";
-import { toScreen } from "../layout";
+import { isHidden, toScreen } from "../layout";
 import { FLOOR_Z, slant } from "../paint";
 import { type Pet, PUFF, TAKE } from "../pets";
 import type { Batch, Fx } from "../pixelcore/gfx/renderer.js";
@@ -102,7 +102,8 @@ export function drawGuest(batch: Batch, fx: Fx, g: Guest, time: number, calm: bo
     fx.ellipse(x + 0.5, y - 0.5, 8, 4, 0x000000, 0.42);
   }
   const top = y - g.lift - TALL[g.job];
-  // 표시는 가구나 앞사람에 가리지 않는다
+  // 표시는 가구나 앞사람에 가리지 않아서, 문루 안에 있는 동안에는 띄우지 않는다
+  if (isHidden(g.at)) return;
   if (g.mark) paste(batch, MARKS[g.mark], x, top - 3 - (g.mark === "!" && !calm ? HOP[Math.floor(time * 10) % HOP.length] : 0), foot + 90);
   if (checking) {
     const left = screenOf(checking).x < x;

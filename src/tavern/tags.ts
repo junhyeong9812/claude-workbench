@@ -5,7 +5,7 @@ import type { RunningSession, Subagent } from "../state/runningSessions";
 import { type Guest, type Guests, markOf } from "./guests";
 import type { Pet, Pets } from "./pets";
 import { ROLE_NAMES, roleOf } from "./roles";
-import { type Seat, STOOLS, TABLES, tableSet, toScreen, VIEW } from "./layout";
+import { isHidden, type Seat, STOOLS, TABLES, tableSet, toScreen } from "./layout";
 import type { Frame } from "./tavern";
 
 /** 카운터까지 다섯 자리의 이름표(위쪽 가운데의 장면 px). `up`이면 아래쪽 가운데이고, 줄이 늘면 위로 자란다. */
@@ -228,8 +228,12 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
 
       const sessions = new Map(guests.sessions().map((s) => [s.session_id, s]));
       const troop = pets.list().filter((p) => p.stage !== "gone" && sessions.has(p.owner));
-      shown = [...list.map((g): Shown => ({ id: g.id, g, box: boxOf(g) })), ...troop.map((p): Shown => ({ id: p.id, p, box: petBoxOf(p) }))]
-        .filter(({ box: b }) => b.x + b.w / 2 > 0 && b.x + b.w / 2 < VIEW.w && b.y + b.h * 0.7 < VIEW.h)
+      const { seen } = frame;
+      shown = [
+        ...list.filter((g) => !isHidden(g.at)).map((g): Shown => ({ id: g.id, g, box: boxOf(g) })),
+        ...troop.filter((p) => !isHidden(p.at)).map((p): Shown => ({ id: p.id, p, box: petBoxOf(p) })),
+      ]
+        .filter(({ box: b }) => b.x + b.w / 2 > seen.x && b.x + b.w / 2 < seen.x + seen.w && b.y + b.h * 0.7 < seen.y + seen.h)
         .map((s) => ({ ...s, box: css(s.box) }));
       leaving = pets.list().filter((p) => !troop.includes(p)).map((p) => css(petBoxOf(p)));
       chairs = [...tables.map((t, i) => tableSet(TABLES[i], t?.seats ?? 4).seats), STOOLS].flatMap((seats, place) =>

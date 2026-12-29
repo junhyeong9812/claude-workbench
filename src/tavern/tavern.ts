@@ -12,16 +12,18 @@ import { bakeScene } from "./pixelcore/world/bake.js";
 import { FIRE, PALETTE } from "./colors";
 import { daylightAt, linear, sunRay, type Daylight } from "./daylight";
 import { paintFurniture, TABLE_CANDLES } from "./furniture";
-import { type SeatCount, TABLES, VIEW } from "./layout";
+import { type SeatCount, TABLES, type View, viewFor } from "./layout";
 import { Builder, FLOOR_Z, slant } from "./paint";
 import { COUNTER_CANDLE, HEARTH, LANTERNS, paintRoom } from "./room";
 import { FLAME, paintSunlight } from "./sunlight";
-import { paintYard, YARD_LANTERNS, YARD_LIGHTS } from "./yard";
+import { wildTrees } from "./wilds";
+import { castersOf, paintYard, YARD_LANTERNS, YARD_LIGHTS } from "./yard";
 
 const SEED = 7;
 /** 햇빛과 그림자는 이만큼(분) 지날 때마다 다시 칠한다. */
 const SKY_STEP = 5;
-const CAMERA = { x: 0, y: 0 };
+/** 창의 크기가 이만큼(ms) 그대로면 다 바꾼 것으로 본다. */
+const SETTLE = 150;
 
 /** 1초에 여덟 번 바뀌는 불빛의 세기(1 근처). 불마다 따로 흔들린다. */
 const flicker = (time: number, id: number, amount: number) =>
@@ -32,9 +34,11 @@ export interface Cast {
   update(dt: number): void;
   /** `frame`은 장면이 화면에 놓인 자리(CSS px)다. */
   draw(batch: Batch, fx: Fx, time: number, frame: Frame): void;
+  /** 창의 크기가 바뀌어 장면을 다시 지었다. 그동안 멈춘 것은 화면이 가려진 것이 아니다. */
+  rebuilt(): void;
 }
-/** 장면의 (0, 0)이 놓인 자리와, 장면 1px의 크기. */
-export type Frame = { x: number; y: number; scale: number };
+/** 장면의 (0, 0)이 놓인 자리와 장면 1px의 크기, 그리고 화면에 보이는 네모(장면 px). */
+export type Frame = { x: number; y: number; scale: number; seen: { x: number; y: number; w: number; h: number } };
 
 export interface Tavern {
   /** 테이블마다의 자리 수. 가구를 다시 짓는다. */
@@ -42,25 +46,25 @@ export interface Tavern {
   dispose(): void;
 }
 
-/**
- * 주점을 캔버스에 그리기 시작한다. `now`가 빛의 시각을 정한다.
- * WebGL2를 쓸 수 없으면 던진다.
- */
-export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Cast): Tavern {
-  const renderer = createRenderer(canvas, { width: VIEW.w, height: VIEW.h, letterbox: [0.06, 0.05, 0.07], autoResize: false });
-  setFrame(VIEW.w, VIEW.h);
+/** 넓이가 정해진 장면 하나: 구운 그림과 그것을 그리는 엔진. 엔진은 넓이를 바꿀 수 없어서 넓이가 달라지면 새로 짓는다. */
+function buildScene(canvas: HTMLCanvasElement, view: View, seats: SeatCount[]) {
+  // 엔진의 기본 크기들은 화면의 짧은 쪽을 따라 바뀐다. 넓어져도 도트의 크기가 그대로이도록 1로 못 박는다
+  setFrame(view.w, view.h, 1);
+  const renderer = createRenderer(canvas, { width: view.w, height: view.h, letterbox: [0.06, 0.05, 0.07], autoResize: false });
+  const size = [view.w, view.h];
+  const wild = wildTrees(view);
   let shell!: Builder;
   const baked = bakeScene({
     seed: SEED,
-    view: [VIEW.w, VIEW.h],
-    size: [VIEW.w, VIEW.h],
+    view: size,
+    size,
     layers: [{ name: "tavern", z: slant.floor.z, parallax: 1, finish: false }],
     stages: [
       {
         name: "tavern",
         paint: ({ layers }) => {
-          shell = new Builder(layers.tavern);
-          paintYard(shell);
+          shell = new Builder(layers.tavern, view);
+          paintYard(shell, wild);
           paintRoom(shell);
         },
       },
@@ -69,20 +73,21 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Ca
   const pb = baked.buffers.tavern;
   const empty = snapshot(pb);
   let painted = empty;
+  const casters = castersOf(wild);
 
   const furnish = (seats: SeatCount[]) => {
     restore(pb, empty);
-    const furniture = new Builder(pb);
+    const furniture = new Builder(pb, view);
     paintFurniture(furniture, seats);
     bakeOcclusion(pb, { floor: slant.floor.z, reach: 3, gap: 7 });
     shell.blockLamps();
     furniture.blockLamps();
     painted = snapshot(pb);
   };
-  furnish(TABLES.map(() => 4));
-  renderer.setLayers(baked.layers);
+  furnish(seats);
+  renderer.setLayers(baked.layers.map((l) => ({ ...l, x: view.x, y: view.y })));
 
-  const life = createLife({ view: [VIEW.w, VIEW.h], seed: SEED, floor: slant.floor.z });
+  const life = createLife({ view: size, seed: SEED, floor: slant.floor.z });
   const fire = slant.pt(HEARTH.a, HEARTH.b, 3);
   life.add(
     createLobes({
@@ -93,6 +98,37 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Ca
     { foot: slant.row(HEARTH.a, HEARTH.b) },
   );
 
+  return {
+    view,
+    renderer,
+    life,
+    furnish,
+    /** 그 시각의 햇빛과 그림자를 칠해 올린다. */
+    shine(look: Daylight, hour: number) {
+      paintSunlight(pb, view, casters, painted, look, hour);
+      renderer.updateLayerRect("tavern", 0, 0, view.w, view.h);
+      renderer.setEnvironment(environment(look, hour));
+    },
+  };
+}
+
+/**
+ * 주점을 캔버스에 그리기 시작한다. `now`가 빛의 시각을 정한다.
+ * WebGL2를 쓸 수 없으면 던진다.
+ */
+export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Cast): Tavern {
+  // 엔진은 CSS 크기가 바뀔 때만 캔버스를 다시 잰다. 배율이 다른 모니터로 옮기면 크기는 그대로라, 프레임마다 여기서 잰다
+  const fit = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const box = canvas.getBoundingClientRect();
+    const w = Math.round(box.right * dpr) - Math.round(box.left * dpr);
+    const h = Math.round(box.bottom * dpr) - Math.round(box.top * dpr);
+    if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) Object.assign(canvas, { width: w, height: h });
+    return viewFor(canvas.width, canvas.height);
+  };
+
+  let seats: SeatCount[] = TABLES.map(() => 4);
+  let scene = buildScene(canvas, fit(), seats);
   let look: Daylight;
   let shownStep = -1;
   const followClock = () => {
@@ -102,37 +138,50 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Ca
     shownStep = step;
     const hour = (step * SKY_STEP) / 60;
     look = daylightAt(hour);
-    paintSunlight(pb, painted, look, hour);
-    renderer.updateLayerRect("tavern", 0, 0, VIEW.w, VIEW.h);
-    renderer.setEnvironment(environment(look, hour));
+    scene.shine(look, hour);
   };
 
-  // 엔진은 CSS 크기가 바뀔 때만 캔버스를 다시 잰다. 배율이 다른 모니터로 옮기면 크기는 그대로라, 프레임마다 여기서 잰다
-  const fit = () => {
-    const dpr = window.devicePixelRatio || 1;
-    const box = canvas.getBoundingClientRect();
-    const w = Math.round(box.right * dpr) - Math.round(box.left * dpr);
-    const h = Math.round(box.bottom * dpr) - Math.round(box.top * dpr);
-    if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) Object.assign(canvas, { width: w, height: h });
+  /** 장면이 맞지 않게 된 캔버스의 크기와 그때(ms). */
+  let resized = { size: "", at: 0 };
+  /** 배율은 바로 맞추고, 장면은 크기가 `SETTLE` 동안 그대로일 때 다시 짓는다. 그사이 모자라는 가장자리는 비어 있다. */
+  const followSize = () => {
+    const view = fit();
+    if (view.w !== scene.view.w || view.h !== scene.view.h) {
+      const size = `${canvas.width} ${canvas.height}`;
+      if (size !== resized.size) resized = { size, at: performance.now() };
+      if (performance.now() - resized.at >= SETTLE) {
+        scene.renderer.dispose();
+        scene = buildScene(canvas, view, seats);
+        shownStep = -1;
+        cast.rebuilt();
+      }
+    } else resized.size = "";
+    scene.renderer.setScale(view.scale);
   };
 
   let time = 0;
   const loop = createLoop({
     update(dt) {
       time += dt;
-      life.update(dt, CAMERA);
+      scene.life.update(dt, scene.view);
       cast.update(dt);
     },
     render() {
+      followSize();
       followClock();
-      fit();
-      renderer.begin(CAMERA, time);
-      life.draw(renderer.batch, 0, CAMERA);
-      life.draw(renderer.batch, 1, CAMERA);
+      const { renderer, life, view } = scene;
+      renderer.begin(view, time);
+      life.draw(renderer.batch, 0, view);
+      life.draw(renderer.batch, 1, view);
       drawFlames(renderer.batch, time);
-      const { x, y, scale } = renderer.layout;
+      // 엔진이 그릴 자리는 이번 프레임을 끝낼 때 정해져서 지난 프레임의 것은 크기가 바뀐 순간에 어긋난다. 같은 셈을 여기서 한다
+      const fits = viewFor(canvas.width, canvas.height).scale;
+      const scale = fits < 1 ? Math.min(canvas.width / view.w, canvas.height / view.h) : fits;
+      const left = Math.floor((canvas.width - Math.round(view.w * scale)) / 2) - view.x * scale;
+      const top = Math.floor((canvas.height - Math.round(view.h * scale)) / 2) - view.y * scale;
+      const seen = { x: -left / scale, y: -top / scale, w: canvas.width / scale, h: canvas.height / scale };
       const dpr = window.devicePixelRatio || 1;
-      cast.draw(renderer.batch, renderer.fx, time, { x: x / dpr, y: y / dpr, scale: scale / dpr });
+      cast.draw(renderer.batch, renderer.fx, time, { x: left / dpr, y: top / dpr, scale: scale / dpr, seen });
       life.drawFx(renderer.fx);
       addLights(renderer, look, time);
       renderer.end();
@@ -141,13 +190,14 @@ export function startTavern(canvas: HTMLCanvasElement, now: () => Date, cast: Ca
   loop.start();
 
   return {
-    setSeats(seats) {
-      furnish(seats);
+    setSeats(next) {
+      seats = next;
+      scene.furnish(seats);
       shownStep = -1; // 다음 프레임에 빛을 다시 칠하고 올린다
     },
     dispose() {
       loop.stop();
-      renderer.dispose();
+      scene.renderer.dispose();
       // 컨텍스트는 쓰레기 수거를 기다리지 않고 바로 돌려준다 — 웹뷰가 여는 수에 한도가 있다.
       canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
     },

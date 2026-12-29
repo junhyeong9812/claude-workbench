@@ -29,7 +29,7 @@ const TRIP = 60;
 
 const isShown = ({ a, b }: Spot) => {
   const { x, y } = toScreen(a, b);
-  return x > 0 && x < VIEW.w && y > 0 && y < VIEW.h;
+  return x > VIEW.x && x < VIEW.x + VIEW.w && y > VIEW.y && y < VIEW.y + VIEW.h;
 };
 
 const openTavern = () => {
@@ -154,7 +154,7 @@ describe("주점의 펫", () => {
   });
 
   it("주인이 걷고 있거나 의자가 없어도 결과를 가져와 점검받는다", () => {
-    // 걷는 주인은 끝나는 때마다 길의 다른 곳에 있다. 한 바퀴는 30초다
+    // 걷는 주인은 끝나는 때마다 길의 다른 곳에 있다. 한 바퀴는 33초쯤이다
     for (const [status, later] of [["busy", 0], ["busy", 8], ["busy", 16], ["busy", 24], ["idle", 0]] as const) {
       const { guests, pets, read } = openTavern();
       // 의자 여덟이 먼저 온 세션으로 차 있다

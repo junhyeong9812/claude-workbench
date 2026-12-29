@@ -107,6 +107,9 @@ export function TavernView() {
           for (const { g, p } of tags.follow(guests, pets, frame, mouse)) drawThread(batch, g, p, time, calm.matches);
           canvas.style.cursor = mouse && (openableAt(mouse) || tags.chairAt(mouse) !== undefined) ? "pointer" : "";
         },
+        rebuilt() {
+          lastFrame = performance.now();
+        },
       });
     } catch (e) {
       console.error("주점을 열지 못했습니다", e);

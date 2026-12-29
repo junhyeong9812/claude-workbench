@@ -1,9 +1,25 @@
 // 주점의 자리 — 2:1 아이소메트릭. 바닥은 칸(a, b)으로 센다: a는 화면 오른쪽 아래로, b는 왼쪽 아래로 는다.
 // 칸 (0, 0)은 두 뒷벽이 만나는 구석이다. 그림과 캐릭터가 같은 값을 쓴다.
 //
-// 내부 해상도 600×360: 1200×800 창에서 프로젝트 탭과 툴바(75px)를 뺀 자리가 1200×725라
-// 정확히 2배(1200×720)로 찬다. 600×400은 2배가 800px이라 이 자리에 들어가지 않는다.
-export const VIEW = { w: 600, h: 360 };
+// 창이 어떤 크기여도 늘 보이는 네모(장면 px): 방과 의자, 문, 걷고 기다리는 길, 펫이 일하는 마당. 1200×800 창에서
+// 프로젝트 탭과 툴바(75px)를 뺀 1200×725에 2배로 들어간다.
+export const VIEW = { x: -3, y: 12, w: 600, h: 340 };
+
+/** 장면에서 그리는 네모(장면 px)와, 장면 1px의 크기(기기 px). */
+export type View = { x: number; y: number; w: number; h: number; scale: number };
+/** 그리는 네모의 가로세로는 이 수의 배수다. 창이 조금 바뀔 때는 장면을 다시 짓지 않는다. */
+const BLOCK = 64;
+
+/** 캔버스(기기 px)를 빈틈없이 덮는 네모. `VIEW`가 다 들어가는 가장 큰 정수 배율이고, 1배도 들어가지 않으면 딱 맞게 줄인다. */
+export function viewFor(width: number, height: number): View {
+  const fit = Math.min(width / VIEW.w, height / VIEW.h);
+  const scale = fit < 1 ? fit : Math.floor(fit);
+  // 엔진은 1배보다 작으면 네모 전체를 캔버스 안에 넣는다. 네모가 캔버스보다 크면 그만큼 더 줄어 가장자리가 빈다
+  const cover = (long: number, least: number) => (fit < 1 ? Math.max(least, Math.floor(long / scale)) : Math.ceil(long / scale / BLOCK) * BLOCK);
+  const [w, h] = [cover(width, VIEW.w), cover(height, VIEW.h)];
+  // 엔진이 네모의 가운데를 캔버스의 가운데에 놓는다
+  return { x: VIEW.x + Math.floor((VIEW.w - w) / 2), y: VIEW.y + Math.floor((VIEW.h - h) / 2), w, h, scale };
+}
 
 /** 한 칸은 가로 16px, 세로 8px의 마름모다. */
 export const CELL = 8;
@@ -60,14 +76,23 @@ export const STOOLS: Seat[] = [11.6, 14.2, 16.8, 19.4].map((a) => ({ a, b: 5.5, 
 /** 문(앞쪽 오른편)의 가운데와 너비. 안팎의 바닥 높이가 같다. */
 export const DOOR = { a: ROOM.a, b: 17, w: 4 };
 
-/** 마당 너머의 길. b 방향으로 화면을 가로지르고 양 끝은 화면 밖이다. */
+/** 마당 너머의 길. b0의 문루에서 b 방향으로 뻗는다. b1을 지나면 걷는 이가 없다. */
 export const ROAD = { a0: 37, a1: 45, b0: -14, b1: 40 };
+
+/** 문루와 헛간은 문에서 이만큼(칸) 들어가면 캄캄해서, 그 너머에 있는 이는 보이지 않는다. */
+export const DARK = 3;
+/** 길의 이쪽 끝을 덮은 문루. b1의 문으로 드나든다. */
+export const GATE = { a0: 36.5, a1: 47, b0: -18, b1: -8.5 };
+/** 주점 왼쪽의 헛간. 마당의 자리가 찬 펫이 a1의 문으로 드나들며 안에서 일한다. */
+export const SHED = { a0: -11, a1: -2, b0: 29.9, b1: 36.5 };
+/** 문루나 헛간의 어둠 속이라, 화면이 아무리 넓어도 보이지 않는다. */
+export const isHidden = ({ a, b }: Spot) => a < SHED.a1 - DARK || b < GATE.b1 - DARK;
 
 /** 길의 세 줄(a). 기다리는 이는 가장 안쪽에 서서 머리 위 표시가 걷는 이를 덮지 않는다. */
 export const LANES = { wait: 38, away: 41, back: 44 };
-/** 길의 이쪽 끝(b). 오른쪽 위의 화면 밖이라 여기서 나타나고 사라진다. */
-export const ROAD_END = -9;
-/** 걷는 이가 되돌아서는 저쪽 끝(b). */
+/** 길의 이쪽 끝(b). 문루의 어둠 속이라 여기서 나타나고 사라진다. */
+export const ROAD_END = -13.5;
+/** 걷는 이가 이정표 앞에서 되돌아서는 저쪽 끝(b). */
 export const ROAD_TURN = 33;
 
 /**
@@ -85,8 +110,10 @@ export const PET_SPOTS: Spot[] = [
   // 등의 기둥에 조금 가려서 마지막이다
   { a: 33.5, b: 11 },
 ];
-/** 마당의 자리가 차면 가는 곳. 왼쪽의 화면 밖이고, 몇이든 간다. */
-export const PET_AFAR: Spot = { a: 0, b: 33 };
+/** 마당의 자리가 차면 가는 곳. 헛간의 어둠 속이고, 몇이든 간다. */
+export const PET_AFAR: Spot = { a: -8.5, b: 33 };
+/** 앞쪽 벽을 따라 걷던 펫이 헛간으로 꺾는 곳(a). */
+const SHED_TURN = 0;
 /** 길을 걷는 주인이 문 앞을 지나기를 기다리는 곳. */
 export const PET_WAITS: Spot[] = [
   { a: 36, b: 20.5 },
@@ -97,5 +124,7 @@ export const PET_WAITS: Spot[] = [
 /** 마당에서 펫이 걷는 줄: 주점의 오른쪽 벽을 따라, 그리고 앞쪽 벽을 따라. 일하는 자리와 기다리는 자리로 갈라진다. */
 export const isPetLane = ({ a, b }: Spot) =>
   (a >= 31.5 && a <= 32 && b >= -4.5 && b <= 31.5) ||
-  (b >= 31 && b <= 31.5 && a <= 32) ||
-  [...PET_SPOTS, PET_AFAR, ...PET_WAITS].some((s) => (s.a > 32 ? b === s.b && a >= 31.5 && a <= s.a : a === s.a && b >= 31 && b <= s.b));
+  (b >= 31 && b <= 31.5 && a >= SHED_TURN && a <= 32) ||
+  (a === SHED_TURN && b >= 31 && b <= PET_AFAR.b) ||
+  (b === PET_AFAR.b && a >= PET_AFAR.a && a <= SHED_TURN) ||
+  [...PET_SPOTS, ...PET_WAITS].some((s) => (s.a > 32 ? b === s.b && a >= 31.5 && a <= s.a : a === s.a && b >= 31 && b <= s.b));

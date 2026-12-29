@@ -18,7 +18,7 @@ export interface Pet {
   agent: Subagent;
   /** 서 있는 바닥 칸. */
   at: Spot;
-  /** 두루마리를 받아 나간다 → 일한다(화면 밖에서 하다가 마당으로 옮기기도 한다) → 결과 꾸러미를 주인에게 가져온다 → 주인 곁에서 점검받는다. 일을 마치지 못하면 어디서든 사라진다. */
+  /** 두루마리를 받아 나간다 → 일한다(헛간에서 하다가 마당으로 옮기기도 한다) → 결과 꾸러미를 주인에게 가져온다 → 주인 곁에서 점검받는다. 일을 마치지 못하면 어디서든 사라진다. */
   stage: "out" | "work" | "back" | "check" | "gone";
   /** 이 단계가 된 지 몇 초인가. */
   since: number;
@@ -43,7 +43,7 @@ export interface Pets {
   catchUp(sessions: RunningSession[]): void;
   /** 시간을 dt초 보낸다. `Guests.update`를 먼저 부른다. */
   update(dt: number): void;
-  /** 지금의 펫 전부. 화면 밖에서 일하는 펫도 들어 있다. */
+  /** 지금의 펫 전부. 헛간에서 일하는 펫도 들어 있다. */
   list(): Pet[];
 }
 
@@ -118,7 +118,7 @@ export function createPets(guests: Pick<Guests, "list" | "sessions" | "tables">)
     Object.assign(p, { stage, since: 0, way: null, gone: 0, aim: "", stand: null, wait: 0, trail: null, walking: false });
     if (stage !== "out" && stage !== "work") p.spot = null;
   }
-  /** 마당의 빈 자리를 도는 펫에게 준다. 마당에 펫이 적은 세션부터 하나씩 얻고, 다 차면 화면 밖에서 일하다가 자리가 나면 옮긴다. */
+  /** 마당의 빈 자리를 도는 펫에게 준다. 마당에 펫이 적은 세션부터 하나씩 얻고, 다 차면 헛간에서 일하다가 자리가 나면 옮긴다. */
   function giveSpots() {
     const seekers = all().filter((p) => p.agent.state === "running" && (p.stage === "out" || p.stage === "work") && (!p.spot || p.spot === PET_AFAR));
     const inYard = (owner: string) => all().filter((p) => p.owner === owner && p.spot && p.spot !== PET_AFAR).length;
@@ -241,7 +241,7 @@ export function createPets(guests: Pick<Guests, "list" | "sessions" | "tables">)
     // 옮기는 중에 끝나면 나가던 펫처럼 바로 돌아선다
     if (p.wait > 0 && !(done && p.walking)) return;
     if (done) become(p, "back");
-    // 마당에 자리가 나서 화면 밖에서 걸어 들어온다. 짐은 들지 않아 두루마리를 들고 나가는 펫과 다르다
+    // 마당에 자리가 나서 헛간에서 걸어 들어온다. 짐은 들지 않아 두루마리를 들고 나가는 펫과 다르다
     else if (goToSpot(p, dt)) settle(p);
   }
 

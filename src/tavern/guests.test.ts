@@ -251,7 +251,7 @@ describe("주점의 모험가", () => {
 
       const { act, at } = guest(guests, "s");
       const { x, y } = toScreen(at.a, at.b);
-      expect({ walked, act, inView: x >= 0 && x <= VIEW.w && y >= 0 && y <= VIEW.h }).toEqual({ walked, act: "stand", inView: true });
+      expect({ walked, act, inView: x >= VIEW.x && x <= VIEW.x + VIEW.w && y >= VIEW.y && y <= VIEW.y + VIEW.h }).toEqual({ walked, act: "stand", inView: true });
     }
   });
 

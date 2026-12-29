@@ -4,10 +4,10 @@ import { hexToLinear } from "./pixelcore/gfx/palette.js";
 import { outdoorTones, RAMPS } from "./colors";
 import type { Daylight } from "./daylight";
 import { linear, sunRay } from "./daylight";
-import { CELL, ROOM, VIEW } from "./layout";
+import { CELL, ROOM } from "./layout";
 import { FLOOR_Z, slant } from "./paint";
 import { GLASS, WINDOW_H, WINDOWS } from "./room";
-import { CASTERS, YARD_LIGHTS } from "./yard";
+import { type castersOf, YARD_LIGHTS } from "./yard";
 
 const A = ROOM.a * CELL;
 const B = ROOM.b * CELL;
@@ -17,9 +17,9 @@ for (const ramp of RAMPS) ramp.forEach((c, i) => stepOf.set(c, [ramp, i]));
 
 /**
  * 해와 달이 만드는 그림: 밖에는 그림자, 안에는 창으로 든 빛, 유리에는 하늘색. `painted`는 빛을 받기 전의 색이고
- * 결과를 `pb`의 색과 재질에 쓴다. 픽셀마다 선 자리와 높이를 알기 때문에 해 쪽으로 되짚어 무엇에 막히는지 본다.
+ * 결과를 `pb`의 색과 재질에 쓴다. `pb`의 왼쪽 위는 장면의 `at`이다. 픽셀마다 선 자리와 높이를 알기 때문에 해 쪽으로 되짚어 무엇에 막히는지 본다.
  */
-export function paintSunlight(pb: PixelBuf, painted: { albedo: Uint8Array; mat: Uint8Array }, look: Daylight, hour: number) {
+export function paintSunlight(pb: PixelBuf, at: { x: number; y: number }, casters: Casters, painted: { albedo: Uint8Array; mat: Uint8Array }, look: Daylight, hour: number) {
   const ray = sunRay(hour);
   const rise = 1 / (ray.reach * slant.unit); // 바닥 단위 하나를 되짚을 때 오르는 px
   const shade = look.key.strength > 0.4 ? -2 : -1;
@@ -30,9 +30,9 @@ export function paintSunlight(pb: PixelBuf, painted: { albedo: Uint8Array; mat: 
   mat.set(painted.mat);
   const night = look.dark > 0 ? yardLight(look) : null;
   const seam = SEAM * look.dark ** 2; // 해 질 녘의 넓은 햇빛에서는 점이 어지럽다
-  const shadow = shadows(ray, rise);
-  for (let y = 0, i = 0; y < VIEW.h; y++)
-    for (let x = 0; x < VIEW.w; x++, i += 4) {
+  const shadow = shadows(pb, at, casters, ray, rise);
+  for (let y = at.y, i = 0; y < at.y + pb.h; y++)
+    for (let x = at.x; x < at.x + pb.w; x++, i += 4) {
       const color = (from[i] << 16) | (from[i + 1] << 8) | from[i + 2];
       let out = color;
       const h = FLOOR_Z - aux[i];
@@ -48,15 +48,15 @@ export function paintSunlight(pb: PixelBuf, painted: { albedo: Uint8Array; mat: 
           const [a, b] = slant.plan(x + 0.5, y + 0.5, h);
           const inside = a > -2 && a < A && b > -2 && b < B; // 벽면은 어림 때문에 0을 조금 벗어난다
           const d = inside ? windowLight(a, b, h, ray, rise) * glow : h === 0 && shadow[i >> 2] ? shade : 0;
-          const at = Math.max(0, Math.min(tone[0].length - 1, tone[1] + Math.round(d)));
-          out = tone[0][at];
+          const step = Math.max(0, Math.min(tone[0].length - 1, tone[1] + Math.round(d)));
+          out = tone[0][step];
           const tones = !inside && night && outdoors.get(mat[i >> 1]);
           if (tones) {
             const lit = night.lamps(x, y + h);
             const grain = bayer(x, y) - 0.5;
             mat[i >> 1] = tones[dithered(night.warmth(lit), grain)];
             // 땅에서는 밝기의 경계도 점으로 푼다: 칠한 색을 이웃 단계 쪽으로 조금 옮겨 두면 엔진이 고르는 단계가 점마다 갈린다
-            const next = tone[0][at + Math.sign(grain)];
+            const next = tone[0][step + Math.sign(grain)];
             if (h === 0 && next !== undefined) out = mixHex(out, next, Math.abs(grain) * 2 * seam * Math.min(1, lit / 0.08));
           }
         }
@@ -108,6 +108,7 @@ function dithered(t: number, grain: number): number {
 }
 
 type Ray = { a: number; b: number };
+type Casters = ReturnType<typeof castersOf>;
 
 /** 창으로 든 빛: 0 없음, 0.5 가장자리, 1 한가운데. */
 function windowLight(a: number, b: number, h: number, ray: Ray, rise: number): number {
@@ -128,25 +129,25 @@ function pane(windows: { from: number; to: number }[], u: number, h: number): nu
 }
 
 /** 바닥에 그림자가 지는 픽셀. 서 있는 것 위에는 드리우지 않는다. */
-function shadows(ray: Ray, rise: number): Uint8Array {
-  const out = new Uint8Array(VIEW.w * VIEW.h);
+function shadows({ w, h }: PixelBuf, from: { x: number; y: number }, casters: Casters, ray: Ray, rise: number): Uint8Array {
+  const out = new Uint8Array(w * h);
   /** 물건의 그림자가 닿을 수 있는 네모 안에서만 `hit`을 본다. */
   const cast = (a0: number, b0: number, a1: number, b1: number, top: number, hit: (a: number, b: number) => boolean) => {
     const [da, db] = [(ray.a * top) / rise, (ray.b * top) / rise];
     const corners = [a0, a1].flatMap((a) => [b0, b1].flatMap((b) => [slant.pt(a, b), slant.pt(a + da, b + db)]));
     const xs = corners.map(([x]) => x);
     const ys = corners.map(([, y]) => y);
-    const [x0, x1] = [Math.max(0, Math.floor(Math.min(...xs))), Math.min(VIEW.w, Math.ceil(Math.max(...xs)))];
-    const [y0, y1] = [Math.max(0, Math.floor(Math.min(...ys))), Math.min(VIEW.h, Math.ceil(Math.max(...ys)))];
+    const [x0, x1] = [Math.max(from.x, Math.floor(Math.min(...xs))), Math.min(from.x + w, Math.ceil(Math.max(...xs)))];
+    const [y0, y1] = [Math.max(from.y, Math.floor(Math.min(...ys))), Math.min(from.y + h, Math.ceil(Math.max(...ys)))];
     for (let y = y0; y < y1; y++)
       for (let x = x0; x < x1; x++) {
-        const at = y * VIEW.w + x;
+        const at = (y - from.y) * w + x - from.x;
         if (out[at]) continue;
         const [a, b] = slant.plan(x + 0.5, y + 0.5);
         if (hit(a, b)) out[at] = 1;
       }
   };
-  for (const c of CASTERS.balls) {
+  for (const c of casters.balls) {
     // 공을 반지름 1로 줄인 자리에서, 해 쪽으로 되짚은 반직선이 공과 만나는지 본다
     const [u, v, w] = [-ray.a / c.r, -ray.b / c.r, rise / c.rh];
     const size = u * u + v * v + w * w;
@@ -156,7 +157,7 @@ function shadows(ray: Ray, rise: number): Uint8Array {
       return along < 0 && p * p + q * q + r * r - (along * along) / size < 1;
     });
   }
-  for (const [a0, b0, a1, b1, h0, h1] of CASTERS.boxes)
+  for (const [a0, b0, a1, b1, h0, h1] of casters.boxes)
     cast(a0, b0, a1, b1, h1, (a, b) => {
       // 되짚은 거리 t마다 (a - ray.a·t, b - ray.b·t, rise·t). 세 축에서 상자 안에 있는 구간이 겹치면 막힌다
       const [ta, sa] = span(a - a0, a - a1, ray.a);

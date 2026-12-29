@@ -51,7 +51,7 @@ export interface Guests {
   catchUp(sessions: RunningSession[], before?: RunningSession[]): boolean;
   /** 시간을 dt초 보낸다. */
   update(dt: number): void;
-  /** 지금의 모험가 전부. 화면 밖을 걷는 이도 들어 있다. 의자가 없어 앉지 못한 이는 없다. */
+  /** 지금의 모험가 전부. 문루 안과 화면 밖을 걷는 이도 들어 있다. 의자가 없어 앉지 못한 이는 없다. */
   list(): Guest[];
   /** 아직 떠나지 않은 세션 전부. 의자가 없는 이와 한 번 빠진 이도 들어 있다. */
   sessions(): RunningSession[];
@@ -70,7 +70,7 @@ const GAP = 26;
 /** 연달아 이만큼 목록에서 빠지면 떠난다. 세션 파일이 쓰이는 순간에 읽으면 한 번은 빠질 수 있다. */
 const MISSES = 2;
 
-/** 일하는 이가 도는 길 한 바퀴. 양 끝의 돌아서는 곳은 화면 밖이다. */
+/** 일하는 이가 도는 길 한 바퀴. 이쪽 끝은 문루 안에서, 저쪽 끝은 이정표 앞에서 돌아선다. */
 const LOOP = wayThrough([
   { a: LANES.away, b: ROAD_TURN },
   { a: LANES.away, b: ROAD_END },
@@ -111,7 +111,7 @@ interface Walker extends Guest {
   /** 가려는 곳. 바뀌면 길을 다시 정한다. */
   aim: string;
   stale: boolean;
-  /** 화면 밖으로 나가 돌아올 일이 없다. */
+  /** 문루 안으로 나가 돌아올 일이 없다. */
   out: boolean;
   moves: Move[];
   t: number;

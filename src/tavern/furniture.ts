@@ -1,4 +1,3 @@
-import type { PixelBuf } from "./pixelcore/gfx/pixelbuf.js";
 import type { SlantRow } from "./pixelcore/paint/slant.js";
 import { arcPoints } from "./pixelcore/paint/slant.js";
 import { CLOTH, GOLD, IRON, PLASTER, WOOD } from "./colors";
@@ -60,7 +59,7 @@ function paintTable(s: Builder, a: number, b: number, r: number, index: number) 
     { kind: "post", at: [a, b], h: [2, TABLE_H - 2], w: 7, material: material(WOOD, 4) },
     { kind: "post", at: [a, b], h: [TABLE_H - 3, TABLE_H], w, material: material(WOOD, 5), faces: { top: material(WOOD, 7, { pattern: grain(22, 4) }) } },
   ]);
-  setTable(s.pb, a, b, r, index);
+  setTable(s, a, b, r, index);
 }
 
 const MUG = ["fff.", "wWww", "wWww", "www."];
@@ -71,12 +70,12 @@ const COLORS: Record<string, [number[], number]> = {
 };
 
 /** 상판의 식기와 촛대. */
-function setTable(pb: PixelBuf, a: number, b: number, r: number, index: number) {
+function setTable(s: Builder, a: number, b: number, r: number, index: number) {
   const things = [MUG, PLATE, BOWL, MUG, PLATE];
   const n = r > 20 ? 5 : r > 16 ? 4 : 3;
   for (let k = 0; k < n; k++) {
     const t = index * 1.3 + 0.5 + (k * 2 * Math.PI) / n;
-    sprite(pb, a + Math.cos(t) * r * 0.62, b + Math.sin(t) * r * 0.62, TABLE_H, things[(k + index) % things.length], COLORS);
+    sprite(s, a + Math.cos(t) * r * 0.62, b + Math.sin(t) * r * 0.62, TABLE_H, things[(k + index) % things.length], COLORS);
   }
-  sprite(pb, a, b, TABLE_H, [".cc.", ".cc.", ".cc.", ".cc.", "iiii", ".ii."], COLORS);
+  sprite(s, a, b, TABLE_H, [".cc.", ".cc.", ".cc.", ".cc.", "iiii", ".ii."], COLORS);
 }

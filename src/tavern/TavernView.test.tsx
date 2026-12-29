@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RunningSession } from "../state/runningSessions";
 import { boxOf } from "./cast/stage";
 import { createGuests } from "./guests";
-import { TABLES, tableSet, toScreen } from "./layout";
+import { TABLES, tableSet, toScreen, VIEW } from "./layout";
 import type { Cast } from "./tavern";
 import { TavernView } from "./TavernView";
 
@@ -30,7 +30,7 @@ const SESSIONS = [session("하루", "화면 구현"), session("소담", "문서 
 let root: Root;
 /** 아무 일도 하지 않는 그림 도구. */
 const pen = new Proxy({}, { get: () => () => {} }) as never;
-const draw = () => cast.draw(pen, pen, 0, { x: 0, y: 0, scale: 1 });
+const draw = () => cast.draw(pen, pen, 0, { x: 0, y: 0, scale: 1, seen: VIEW });
 const ledger = () => document.querySelector("dialog")?.textContent;
 
 beforeEach(async () => {
@@ -233,4 +233,19 @@ it("수첩의 색은 의자가 없거나 떠난 모험가의 것도 그 프로�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("장면을 다시 짓느라 오래 멈춰도 화면이 가려졌던 것으로 치지 않는다", () => {
+  const clock = vi.spyOn(performance, "now");
+  const reads = () => invoke.mock.calls.length;
+  const from = performance.now();
+  const before = reads();
+  clock.mockReturnValue(from + 5000);
+  cast.rebuilt();
+  draw();
+  expect(reads()).toBe(before);
+  // 견줄 것: 다시 지은 것이 아니면 가려졌던 것이라 바로 다시 읽는다
+  clock.mockReturnValue(from + 10000);
+  draw();
+  expect(reads()).toBe(before + 1);
 });

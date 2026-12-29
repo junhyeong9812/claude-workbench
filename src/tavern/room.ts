@@ -1,4 +1,3 @@
-import type { PixelBuf } from "./pixelcore/gfx/pixelbuf.js";
 import { patternOf } from "./pixelcore/paint/form-material.js";
 import { arcPoints, type SlantRow } from "./pixelcore/paint/slant.js";
 import { BOTTLES, CLOTH, FLOOR, GOLD, IRON, LEAF, PLASTER, RUGS, STONE, TIMBER, UNLIT, WOOD } from "./colors";
@@ -150,10 +149,10 @@ function hearth(s: Builder) {
     { kind: "bar", from: [6, b - 9, 5], to: [12, b + 8, 5], w: 3, material: material(WOOD, 3) },
   ]);
   // 선반 위의 물건과 벽에 걸린 방패
-  sprite(s.pb, 14, b - 20, 36, [".cc.", "cccc", "dccd", ".dd."], { c: [GOLD, 4], d: [GOLD, 2] });
-  sprite(s.pb, 14, b + 4, 36, ["sss", "sSs", "sss", "ddd"], { s: [IRON, 4], S: [IRON, 5], d: [IRON, 2] });
-  sprite(s.pb, 14, b + 20, 36, ["..g..", ".ggG.", "gGggg", ".www.", ".www."], { g: [CLOTH, 5], G: [CLOTH, 7], w: [WOOD, 5] });
-  sprite(s.pb, 12, b, 48, [".rrrgggg.", ".rrrgggg.", ".rrrgGgg.", ".gggrrrr.", ".gggrrrr.", "..ggrrr..", "...grr...", "....r...."], {
+  sprite(s, 14, b - 20, 36, [".cc.", "cccc", "dccd", ".dd."], { c: [GOLD, 4], d: [GOLD, 2] });
+  sprite(s, 14, b + 4, 36, ["sss", "sSs", "sss", "ddd"], { s: [IRON, 4], S: [IRON, 5], d: [IRON, 2] });
+  sprite(s, 14, b + 20, 36, ["..g..", ".ggG.", "gGggg", ".www.", ".www."], { g: [CLOTH, 5], G: [CLOTH, 7], w: [WOOD, 5] });
+  sprite(s, 12, b, 48, [".rrrgggg.", ".rrrgggg.", ".rrrgGgg.", ".gggrrrr.", ".gggrrrr.", "..ggrrr..", "...grr...", "....r...."], {
     r: [CLOTH, 4], g: [GOLD, 3], G: [GOLD, 5],
   });
   // 장작 더미
@@ -182,7 +181,7 @@ function bar(s: Builder) {
       if (pick === 4) continue;
       const g = BOTTLES[(k + row * 2) % BOTTLES.length];
       const mug = pick === 7 || pick === 9;
-      sprite(s.pb, 92 + k * 6.2, 4, h + 2, shapes[mug ? 3 : pick % 3], mug
+      sprite(s, 92 + k * 6.2, 4, h + 2, shapes[mug ? 3 : pick % 3], mug
         ? { m: [WOOD, 5], M: [WOOD, 7] }
         : { n: [GOLD, 3], b: [g, 2], B: [g, 3] });
     }
@@ -198,9 +197,9 @@ function bar(s: Builder) {
   ]);
   // 카운터 위
   const mug = { w: [WOOD, 6], W: [WOOD, 8], f: [PLASTER, 9] } as Record<string, [number[], number]>;
-  sprite(s.pb, 96, 26, 18, ["fff.", "wWww", "wWww", "www."], mug);
-  sprite(s.pb, 104, 28, 18, ["fff.", "wWww", "wWww", "www."], mug);
-  sprite(s.pb, 142, 26, 18, [".bBBb.", "bbBbbb", "pppppp"], { b: [GOLD, 3], B: [GOLD, 5], p: [IRON, 4] });
+  sprite(s, 96, 26, 18, ["fff.", "wWww", "wWww", "www."], mug);
+  sprite(s, 104, 28, 18, ["fff.", "wWww", "wWww", "www."], mug);
+  sprite(s, 142, 26, 18, [".bBBb.", "bbBbbb", "pppppp"], { b: [GOLD, 3], B: [GOLD, 5], p: [IRON, 4] });
   keg(s, 122, 27, 18, 11, 12);
 }
 
@@ -238,7 +237,7 @@ function clutter(s: Builder) {
   // 앞쪽 양 끝의 화분
   for (const [a, b] of [[230, 222], [230, 58]]) {
     s.build([{ kind: "post", at: [a, b], h: [0, 9], w: [8, 11], material: material(CLOTH, 4) }]);
-    sprite(s.pb, a, b, 9, ["....g...g..", "..g.Gg.gG..", ".gGgGgGgGg.", "gGg.gGgGgGg", ".g.gGgGg.g.", "....gGg...."], { g: [LEAF, 3], G: [LEAF, 5] });
+    sprite(s, a, b, 9, ["....g...g..", "..g.Gg.gG..", ".gGgGgGgGg.", "gGg.gGgGgGg", ".g.gGgGg.g.", "....gGg...."], { g: [LEAF, 3], G: [LEAF, 5] });
   }
   for (const p of PILLARS.map(({ a, b }) => ({ a: a * CELL, b: b * CELL }))) {
     s.build([
@@ -247,12 +246,12 @@ function clutter(s: Builder) {
       { kind: "box", at: [p.a - 5, p.b - 5, p.a + 5, p.b + 5], h: [46, 49], ...solid(TIMBER, 5) },
     ]);
   }
-  for (const l of LANTERNS) lanternCase(s.pb, l);
+  for (const l of LANTERNS) lanternCase(s, l);
 }
 
 /** 등의 쇠틀. 유리의 불빛은 매 프레임 그린다. */
-export function lanternCase(pb: PixelBuf, l: { a: number; b: number; h: number }) {
-  sprite(pb, l.a, l.b, l.h - 4, ["..i..", ".iii.", "i...i", "i...i", "i...i", "i...i", "iiiii"], { i: [IRON, 3] });
+export function lanternCase(s: Builder, l: { a: number; b: number; h: number }) {
+  sprite(s, l.a, l.b, l.h - 4, ["..i..", ".iii.", "i...i", "i...i", "i...i", "i...i", "iiiii"], { i: [IRON, 3] });
 }
 
 /** 앞쪽 두 면: 잘라 낸 낮은 벽과 문틀. */

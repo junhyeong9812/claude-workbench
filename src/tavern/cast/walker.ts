@@ -1,5 +1,5 @@
 // 걷는 길. 바닥의 두 축으로만 걷고 1px(1/8칸)씩 나아가서, 디딘 발이 화면에서 움직이지 않는다.
-import { CELL, DOOR, LANES, PILLARS, ROAD_END, ROAD_TURN, ROOM, type SeatCount, type Spot, STOOLS, TABLES, tableSet } from "../layout";
+import { CELL, DOOR, GATE, LANES, PET_AFAR, PILLARS, ROAD_END, ROAD_TURN, ROOM, type SeatCount, type Spot, STOOLS, TABLES, tableSet } from "../layout";
 import type { Facing } from "./adventurer";
 
 export type Way = { length: number; at(px: number): { at: Spot; facing: Facing; step: number } };
@@ -39,14 +39,14 @@ export function wayThrough(points: Spot[]): Way {
 
 /** 길을 찾는 눈금의 간격(칸). */
 const GRID = 0.5;
-const COLS = LANES.back / GRID + 1;
+const COLS = (LANES.back - PET_AFAR.a) / GRID + 1;
 const ROWS = (ROAD_TURN - ROAD_END) / GRID + 1;
-export const spotOf = (i: number): Spot => ({ a: (i % COLS) * GRID, b: Math.floor(i / COLS) * GRID + ROAD_END });
+export const spotOf = (i: number): Spot => ({ a: (i % COLS) * GRID + PET_AFAR.a, b: Math.floor(i / COLS) * GRID + ROAD_END });
 
 const apart = (p: Spot, q: Spot) => Math.hypot(p.a - q.a, p.b - q.b);
 export const steps = (p: Spot, q: Spot) => Math.abs(p.a - q.a) + Math.abs(p.b - q.b);
 
-const indexOf = (p: Spot) => Math.round(p.a / GRID) + Math.round((p.b - ROAD_END) / GRID) * COLS;
+const indexOf = (p: Spot) => Math.round((p.a - PET_AFAR.a) / GRID) + Math.round((p.b - ROAD_END) / GRID) * COLS;
 /** 눈금 i에서 d만큼 옆의 눈금. 줄의 끝을 넘으면 -1. */
 const beside = (i: number, d: number) => (Math.abs(d) === 1 && Math.floor((i + d) / COLS) !== Math.floor(i / COLS) ? -1 : i + d);
 const SIDES = [1, -1, COLS, -COLS];
@@ -74,6 +74,8 @@ export function floorWith(seats: SeatCount[], also: (p: Spot) => boolean = () =>
   const chairs = [...STOOLS, ...sets.flatMap((s) => s.seats)];
   const free = (p: Spot) => {
     if (also(p)) return true;
+    // 문루의 기둥 사이로만 드나든다
+    if (p.b < GATE.b1 + 1) return p.a >= LANES.away;
     if (p.a >= ROOM.a - 2) return p.a >= LANES.wait || (Math.abs(p.b - DOOR.b) <= DOOR.w / 2 - 0.5 && p.a <= LANES.wait);
     // 벽난로와 구석의 술통, 카운터는 이 네모 밖에 있다
     if (p.a < 4.5 || p.b < 5 || p.b > ROOM.b - 1) return false;

@@ -57,6 +57,8 @@ declare module "*/pixelcore/gfx/renderer.js" {
     setLayers(layers: object[]): void;
     setEnvironment(env: object): void;
     updateLayerRect(name: string, x: number, y: number, w: number, h: number): void;
+    /** 정수가 아니면 흐려진다. */
+    setScale(scale: number): void;
     begin(camera: { x: number; y: number }, time: number): void;
     addLight(light: object): void;
     end(): void;
@@ -74,10 +76,11 @@ declare module "*/pixelcore/core/loop.js" {
   };
 }
 declare module "*/pixelcore/core/scale.js" {
-  export function setFrame(w: number, h: number): void;
+  export function setFrame(w: number, h: number, unit?: number): void;
 }
 declare module "*/pixelcore/core/rng.js" {
   export function hash2(x: number, y: number, seed: number): number;
+  export function valueNoise(x: number, y: number, seed?: number): number;
 }
 declare module "*/pixelcore/core/math.js" {
   export function mixHex(a: number, b: number, t: number): number;
@@ -93,7 +96,7 @@ declare module "*/pixelcore/world/bake.js" {
   }): { layers: object[]; buffers: Record<string, PixelBuf> };
 }
 declare module "*/pixelcore/paint/form-shape.js" {
-  export function shapeEdge(s: object, o: object): object;
+  export function shapeEdge<S extends { x: number; y: number }>(s: S, o: object): S;
 }
 declare module "*/pixelcore/paint/form-material.js" {
   export function patternOf(kind: string, o?: object): object;
@@ -127,7 +130,8 @@ declare module "*/pixelcore/paint/slant.js" {
     back?: SlantMaterial;
     edge?: number;
   };
-  export type SlantThing = { surfaces: { shape: object; face: string }[]; block(pb: PixelBuf): void };
+  export type Shape = { x: number; y: number };
+  export type SlantThing = { surfaces: { shape: Shape; face: string }[]; block(pb: PixelBuf): void };
   export function createSlantView(o: { a: number[]; b: number[]; x: number; y: number }): {
     unit: number;
     floor: { z: number; slant: number };
