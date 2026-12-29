@@ -199,6 +199,7 @@ const giraffe = four({
   name: "기린",
   stride: 16,
   tall: 34,
+  chest: true,
   spots: (v) => ({ mouth: v.back ? [4, -14] : [10, -16] }),
   // 목이 가슴 아래로 빠지지 않을 만큼만 숙인다
   sniff: { nod: 4, ahead: 2 },
@@ -292,6 +293,7 @@ const hippo = four({
   name: "하마",
   stride: 12,
   tall: 27,
+  sniff: { nod: 3, ahead: 4 },
   spots: (v) => ({ mouth: v.back ? [5, -5] : [4, -4] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen;
@@ -372,6 +374,7 @@ const camel = four({
   name: "낙타",
   stride: 16,
   tall: 33,
+  chest: true,
   // 꾸러미는 두 혹 사이에 싣고, 등보다 긴 널빤지는 머리에 인다
   spots: (v) => ({ saddle: v.cargo === "planks" ? undefined : [-3, -20], mouth: v.back ? [5, -13] : [11, -14] }),
   sniff: { nod: 5, ahead: 3 },

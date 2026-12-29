@@ -10,6 +10,7 @@ import { Dots, type Paint, type Picture } from "./dots";
 import { INK } from "./inks";
 import { ANIMALS, drawPet as petPicture, type PetPose } from "./pet";
 
+/** 단순화: 찍은 그림을 앱을 끌 때까지 버리지 않는다. 고른 동물 한 마리와 망토 한 색에 3MB쯤 늘고, 열 마리(약 30MB)까지를 본다. 고른 동물과 색의 짝이 서른을 넘어 100MB에 이르면 오래 쓰지 않은 그림부터 버린다. */
 const shelf = new Map<string, Picture>();
 export function pictureOf(g: Pick<Guest, "job" | "cloak" | "hair" | "facing">, pose: Pose): Picture {
   const key = [g.job, g.cloak, g.hair, g.facing, pose.act, pose.step, pose.mug, pose.armed].join();
@@ -152,9 +153,10 @@ export function drawPet(batch: Batch, fx: Fx, p: Pet, time: number, calm: boolea
     paste(batch, pictureOfPet(p, pose), x, y, y + 1);
     SHADOW.z = slant.floor.z - 1.2 / 255;
     fx.style(SHADOW);
-    // 종이를 볼 때는 몸이 옆으로 비켜선다
-    const aside = pose.act !== "inspect" ? 0 : isLeft(p.facing) ? -ANIMALS[p.species].aside : ANIMALS[p.species].aside;
-    fx.ellipse(x + 0.5 + aside, y - 0.5, 9, 4.5, 0x000000, 0.42);
+    // 종이를 볼 때는 몸이 옆으로 비켜서고, 떠 있는 몸은 발자국을 살피러 통째로 나아간다
+    const { aside, drift = 0 } = ANIMALS[p.species];
+    const moved = pose.act === "inspect" ? aside : pose.act === "sniff" ? drift : 0;
+    fx.ellipse(x + 0.5 + (isLeft(p.facing) ? -moved : moved), y - 0.5, 9, 4.5, 0x000000, 0.42);
   }
   if (!calm && (p.stage === "gone" || (p.stage === "out" && !p.walking)) && p.since < PUFF) puff(fx, x, y, p.since / PUFF);
 }
@@ -169,7 +171,9 @@ export function petBoxOf(p: Pet): Box {
   const { x, y } = screenOf(p);
   // 종이와 발자국은 발보다 아래에 있다
   const below = p.stage === "work" && p.role !== "build" ? 8 : 3;
-  const tall = ANIMALS[p.species].tall + (p.stage === "out" || p.stage === "work" ? 0 : 6);
+  const { tall: still, leap = 0 } = ANIMALS[p.species];
+  // 걸음마다 재면 이름표가 떨리므로 가장 높이 오르는 때에 맞춘다
+  const tall = still + (p.walking ? leap : 0) + (p.stage === "out" || p.stage === "work" ? 0 : 6);
   return { x: x - 14, y: y - tall, w: 28, h: tall + below };
 }
 

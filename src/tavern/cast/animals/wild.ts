@@ -213,6 +213,7 @@ const kangaroo = upright({
   name: "캥거루",
   stride: 24,
   tall: 33,
+  leap: 5,
   arms: { far: "8", near: "9", at: [-4, 5, -15] },
   front(pen, v) {
     const { layer, put, head, neck, arms } = pen, { walking, q } = v;
@@ -292,6 +293,7 @@ const armadillo = four({
   name: "아르마딜로",
   stride: 8,
   tall: 23,
+  sniff: { nod: 5, ahead: 4 },
   // 꾸러미는 긴 귀 대신 등딱지에 싣고, 널빤지는 두 귀 끝에 얹는다
   spots: (v) => ({ top: [4, -21], saddle: v.cargo === "planks" ? undefined : v.back ? [-4, -13] : [-4, -15], mouth: v.back ? [5, -2] : [12, -1] }),
   front(pen, v) {
@@ -459,6 +461,8 @@ const wombat = four({
   name: "웜뱃",
   stride: 8,
   tall: 19,
+  leap: 3,
+  sniff: { nod: 3, ahead: 4 },
   // 꾸러미는 등에 싣고, 등보다 긴 널빤지는 머리에 인다
   spots: (v) => ({ saddle: v.cargo === "planks" ? undefined : v.back ? [-6, -10] : [-5, -16], mouth: v.back ? [6, -4] : [11, 0] }),
   front(pen, v) {
@@ -493,6 +497,7 @@ const platypus = four({
   name: "오리너구리",
   stride: 12,
   tall: 23,
+  sniff: { nod: 6, ahead: 4 },
   spots: (v) => ({ mouth: v.back ? [5, -4] : [9, -1] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;

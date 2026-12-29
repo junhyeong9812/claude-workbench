@@ -9,6 +9,7 @@ const frog = low({
   name: "개구리",
   stride: 28,
   tall: 20,
+  leap: 11,
   spots: { mouth: [7, -5] },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;

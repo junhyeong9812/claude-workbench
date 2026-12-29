@@ -1,10 +1,10 @@
-// 몸의 꼴 여섯 — 살피고(sniff) 보고(inspect) 받는(take) 자세와 짐을 두는 법을 꼴마다 한 번만 정한다.
+// 몸의 꼴 일곱 — 살피고(sniff) 보고(inspect) 받는(take) 자세와 짐을 두는 법을 꼴마다 한 번만 정한다.
 // 동물은 머리, 목도리, 팔을 따로 놓기만 하면 자세를 얻는다. 어울리지 않는 자리는 동물이 덮어쓴다.
 import type { Dots, Point } from "./dots";
 import { type Animal, type Cargo, gripAt, type Hold, type Move, type Pen, type View } from "./petparts";
 
 type Put = (d: Dots, dx?: number, dy?: number) => void;
-/** put: 몸과 다리와 꼬리. head: 머리에 붙은 것(귀, 뿔, 부리까지). neck: 목도리. arms: 손이 바쁘면 사라지는 팔. lean: 머리가 몸보다 나아가고 내려간 px(긴 목의 끝을 머리에 잇는 데 쓴다). */
+/** put: 몸과 꼬리. foot: 바닥을 디딘 다리. 몸이 기울어도 제자리에 남는다. head: 머리에 붙은 것(귀, 뿔, 부리까지). neck: 목도리. arms: 손이 바쁘면 사라지는 팔. lean: 머리가 몸보다 나아가고 내려간 px(긴 목의 끝을 머리에 잇는 데 쓴다). */
 export type Limbs = Pen & { head: Put; neck: Put; arms: Put; lean: Lean };
 type Art = (pen: Limbs, v: View) => void;
 
@@ -22,15 +22,17 @@ type Spots = {
 type Lean = { nod: number; ahead: number };
 /** 짐을 드는 두 팔: 왼팔과 오른팔의 색, 두 어깨의 왼쪽 끝과 윗줄. */
 type Arms = { far: string; near: string; at?: [left: number, right: number, y: number] };
-type Spec = Pick<Animal, "name" | "stride" | "tall"> & {
+type Spec = Pick<Animal, "name" | "stride" | "tall" | "leap"> & {
   front: Art;
   back: Art;
   spots?: Partial<Spots> | ((v: View) => Partial<Spots>);
   /** 발자국을 살필 때 머리가 내려가고 나아가는 px. */
   sniff?: Lean;
+  /** 목도리가 긴 목의 밑동이나 몸통에 있다. 머리를 숙여도 가려지지 않으므로 따라가지 않는다. */
+  chest?: boolean;
 };
-/** whole: 머리만이 아니라 몸 전체가 기운다. hugs: 두 손으로 짐을 안는 때. */
-type Form = { sniff: Lean; x: number; mouth: Point; whole?: boolean; hugs?: (v: View) => boolean };
+/** whole: 머리만이 아니라 몸 전체가 기운다. afloat: 떠 있어서 다리와 그림자까지 함께 간다. hugs: 두 손으로 짐을 안는 때. */
+type Form = { sniff: Lean; x: number; mouth: Point; whole?: boolean; afloat?: boolean; hugs?: (v: View) => boolean };
 
 /** 짐마다 왼쪽 위에서 아래 가운데까지의 px. */
 const REST: Record<Cargo, Point> = { scroll: [6, 5], parcel: [6, 9], planks: [12, 7] };
@@ -44,7 +46,7 @@ function leanOf({ act, q, back }: View, sniff: Lean, aside: number) {
   return { aside: 0, ahead: 0, nod: act === "take" ? -1 : 0 };
 }
 
-function shape(form: Form, { name, stride, tall, front, back, spots, sniff = form.sniff }: Spec, arms?: Arms): Animal {
+function shape(form: Form, { name, stride, tall, leap, front, back, spots, sniff = form.sniff, chest }: Spec, arms?: Arms): Animal {
   const spotsOf = (v: View): Spots => ({ top: [form.x, 1 - tall], mouth: form.mouth, hug: [1, 0], ...(typeof spots === "function" ? spots(v) : spots) });
   const hugs = form.hugs ?? (() => false);
   const busy = (v: View) => hugs(v) && (!!v.cargo || v.act === "take" || v.act === "inspect");
@@ -54,7 +56,9 @@ function shape(form: Form, { name, stride, tall, front, back, spots, sniff = for
     name,
     stride,
     tall,
+    leap,
     aside: near,
+    drift: form.afloat ? sniff.ahead : 0,
     beside: true,
     hold(v) {
       const { top, saddle, mouth, hug } = spotsOf(v);
@@ -70,8 +74,12 @@ function shape(form: Form, { name, stride, tall, front, back, spots, sniff = for
       const { aside, ahead, nod } = leanOf(v, sniff, near);
       const move = (x: number, y: number, part?: "head" | "neck"): Put => (d, dx = 0, dy = 0) => put(d, dx + aside + x, dy + y, part);
       const trunk = form.whole ? move(ahead, nod) : move(0, 0);
-      const neck = form.whole ? move(ahead, nod, "neck") : move(ahead >> 1, Math.min(nod, 2), "neck");
-      (v.back ? back : front)({ layer, put: trunk, head: move(ahead, nod, "head"), neck, arms: busy(v) ? () => {} : trunk, lean: { nod, ahead } }, v);
+      // 두루마리를 받을 때는 온몸이 1px 솟는다
+      const foot = form.afloat || v.act === "take" ? trunk : move(0, 0);
+      // 발자국을 살피느라 숙인 머리가 목도리를 덮지 않게, 목도리도 머리만큼 내려간다
+      const tied = form.whole || (v.act === "sniff" && !v.back && !chest);
+      const neck = tied ? move(ahead, nod, "neck") : move(ahead >> 1, Math.min(nod, 2), "neck");
+      (v.back ? back : front)({ layer, put: trunk, foot, head: move(ahead, nod, "head"), neck, arms: busy(v) ? () => {} : trunk, lean: { nod, ahead } }, v);
     },
     hands: arms && ((pen, v, neck) => { if (busy(v)) reach(pen, v, arms, spotsOf(v), neck); }),
   };
@@ -110,8 +118,10 @@ export const four = formOf({ sniff: { nod: 7, ahead: 4 }, x: 4, mouth: [4, -4] }
 export const bird = formOf({ sniff: { nod: 6, ahead: 4 }, x: 1, mouth: [6, -9] });
 /** 바닥에 붙은 것(벌레, 거북이, 고슴도치) — 머리가 이미 낮아서 조금만 숙인다. */
 export const low = formOf({ sniff: { nod: 2, ahead: 3 }, x: 0, mouth: [8, 1] });
-/** 머리와 몸이 한 덩어리이거나 떠 있는 것 — 몸이 통째로 기운다. */
-export const whole = formOf({ sniff: { nod: 3, ahead: 4 }, x: 1, mouth: [6, -1], whole: true });
+/** 떠 있는 것 — 몸이 통째로 기운다. */
+export const afloat = formOf({ sniff: { nod: 3, ahead: 4 }, x: 1, mouth: [6, -1], whole: true, afloat: true });
+/** 머리와 몸이 한 덩어리로 바닥을 디딘 것 — 발은 남고 몸만 조금 기운다. */
+export const stout = formOf({ sniff: { nod: 1, ahead: 3 }, x: 1, mouth: [6, -1], whole: true });
 /** 두 발로 선 것 — 두 손으로 안고, 널빤지는 이고 받친다. */
 export const upright = handyOf({ sniff: { nod: 5, ahead: 5 }, x: 1, mouth: [1, -4], hugs: () => true });
 /** 서면 두 발, 가면 네발 — 서 있을 때만 손을 쓴다. */

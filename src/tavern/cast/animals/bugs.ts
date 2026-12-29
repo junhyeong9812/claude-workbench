@@ -1,14 +1,15 @@
 // 벌레와, 벌레를 먹는 두더지와 박쥐. 오른쪽 앞을 보는 모습으로 찍는다(왼쪽은 부르는 쪽이 뒤집는다).
 import type { Dots, Point } from "../dots";
-import { bird, type Limbs, low, whole } from "../forms";
+import { afloat, bird, type Limbs, low, stout } from "../forms";
 import { ball, beatOf, bob, crawl, eyes, feet, float, type Leg, nodOf, riseOf, SCARF, scarf, side, sided, solesBack, tones, tube } from "../limbs";
 import type { View } from "../petparts";
 
 /** 꿀벌: 노랑과 검정 줄무늬의 통통한 배, 작은 날개. 붕붕 떠서 간다. */
-const bee = whole({
+const bee = afloat({
   name: "꿀벌",
   stride: 16,
   tall: 28,
+  leap: 7,
   spots: (v) => ({ top: [v.back ? 7 : 6, -20], mouth: [8, -4] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -100,10 +101,11 @@ function wings({ layer, put }: Limbs, { walking, q }: View, up: number) {
 }
 
 /** 나비: 몸보다 훨씬 큰 네 장의 날개. 검은 테의 흰 점, 주황 바탕의 맥, 아래 날개의 눈알무늬. 팔랑거리며 난다. */
-const butterfly = whole({
+const butterfly = afloat({
   name: "나비",
   stride: 16,
   tall: 27,
+  leap: 7,
   spots: (v) => ({ top: [1, v.cargo === "planks" ? -25 : -18], mouth: v.back ? [5, -5] : [1, -3] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen;
@@ -143,7 +145,7 @@ const belly = (d: Dots, x: number, y: number) =>
   ball(d, x, y, 7.6, 7.4, tones("v", "V", "x")).poly([[x - 3, y - 4.6], [x + 3, y - 4.6], [x, y]], "y").poly([[x, y - 1], [x + 3, y + 4], [x - 3, y + 4]], "y");
 
 /** 거미: 노란 무늬가 있는 크고 둥근 배, 작은 머리, 무릎이 높이 솟은 다리 여덟, 큰 눈 둘과 작은 눈 둘. */
-const spider = whole({
+const spider = stout({
   name: "거미",
   stride: 8,
   tall: 27,
@@ -321,10 +323,11 @@ const beetle = low({
 });
 
 /** 잠자리: 가늘고 긴 꼬리, 가로로 뻗은 길쭉한 날개 넷, 머리의 거의 전부인 겹눈. */
-const dragonfly = whole({
+const dragonfly = afloat({
   name: "잠자리",
   stride: 16,
   tall: 30,
+  leap: 6,
   spots: (v) => ({ top: v.back ? [6, -20] : [5, -21], mouth: [8, -5] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -372,6 +375,7 @@ const bat = bird({
   name: "박쥐",
   stride: 16,
   tall: 30,
+  leap: 4,
   spots: (v) => ({ top: [1, v.cargo === "planks" ? -25 : -20], mouth: [6, -8] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;

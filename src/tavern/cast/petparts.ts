@@ -10,7 +10,7 @@ export type PetPose = { act: "stand" | "walk" | "sniff" | "inspect" | "take"; st
 export type View = { back: boolean; act: PetPose["act"]; q: number; walking: boolean; cargo?: Cargo; stride: number };
 /** 짐이 따라 움직이는 자리. */
 type Part = "head" | "neck";
-export type Pen = { layer: () => Dots; put: (d: Dots, dx?: number, dy?: number, part?: Part) => void };
+export type Pen = { layer: () => Dots; put: (d: Dots, dx?: number, dy?: number, part?: Part) => void; /** 바닥을 디딘 다리. 없으면 put으로 놓는다. */ foot?: (d: Dots, dx?: number, dy?: number) => void };
 export type Move = { dx: number; dy: number };
 /** 짐의 왼쪽 위 자리. behind: 몸이나 머리보다 먼저 그려 뒤로 보낸다. on: 그 자리와 함께 움직인다(없으면 자리를 그대로 쓴다). */
 export type Hold = { x: number; y: number; behind?: "body" | "head"; on?: Part };
@@ -19,10 +19,14 @@ export type Animal = {
   name: string;
   /** 바닥에서 머리 끝까지의 px. 이름표와 몸의 자리를 잡는 데 쓴다. */
   tall: number;
+  /** 걷거나 뛰거나 나는 동안 머리 끝이 `tall`보다 더 올라가는 px. 3px보다 적으면 적지 않는다. */
+  leap?: number;
   /** 걸음 한 바퀴의 px. 4의 배수다. */
   stride: number;
   /** 종이를 볼 때 도구에서 비켜선 px. 그림자도 함께 옮긴다. */
   aside: number;
+  /** 발자국을 살필 때 떠 있는 몸이 통째로 나아간 px. 그림자도 함께 옮긴다. */
+  drift?: number;
   hold(v: View): Record<Cargo, Hold>;
   body(pen: Pen, v: View): void;
   /** 짐이나 돋보기를 쥔 손. 앞모습에서는 짐 위에, 뒷모습에서는 몸 뒤에 그린다. neck: 목이 옮겨 간 px. */

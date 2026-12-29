@@ -36,11 +36,11 @@ export const riseOf = (q: number) => [0, 1, 1, 0][Math.floor(q / 4) % 4];
 // ── 다리
 export type Foot = [x: number, y: number, phase: number, far: boolean];
 /** 몸에 붙은 자리(y - h)에서 발까지 이어진 다리. 먼 발부터 적는다. sole: 발끝만 다른 색. */
-export function feet({ layer, put }: Pen, v: View, spots: Foot[], w: number, h: number, near: string, far: string, sole?: string) {
+export function feet({ layer, put, foot = put }: Pen, v: View, spots: Foot[], w: number, h: number, near: string, far: string, sole?: string) {
   for (const [x, y, phase, away] of spots) {
     const at = stepAt(v, phase);
     const ch = away ? far : near;
-    put(layer().line(x + (w - 1) / 2, y - h, x + at.x + (w - 1) / 2, y + at.y - 2, ch, w).rect(x + at.x, y + at.y - 2, w, 2, sole ?? ch));
+    foot(layer().line(x + (w - 1) / 2, y - h, x + at.x + (w - 1) / 2, y + at.y - 2, ch, w).rect(x + at.x, y + at.y - 2, w, 2, sole ?? ch));
   }
 }
 /** 뒷모습의 네 발: 멀어지는 앞발은 오른쪽 위, 뒷발은 왼쪽 아래. */
@@ -48,13 +48,13 @@ export const pawsBack = ({ stride }: View): Foot[] => [[3, -4, stride / 2, true]
 /** 뒷모습의 두 발. */
 export const solesBack = ({ stride }: View): Foot[] => [[3, 0, stride / 2, true], [-5, 2, 0, false]];
 /** 새의 다리: 가는 정강이와 앞으로 뻗은 발가락. knee: 무릎이 뒤로 꺾인 px. */
-export function shanks({ layer, put }: Pen, v: View, spots: Foot[], h: number, near: string, far: string, { toe = 3, w = 1, knee = 0 } = {}) {
+export function shanks({ layer, put, foot = put }: Pen, v: View, spots: Foot[], h: number, near: string, far: string, { toe = 3, w = 1, knee = 0 } = {}) {
   for (const [x, y, phase, away] of spots) {
     const at = stepAt(v, phase);
     const ch = away ? far : near;
     const [fx, fy] = [x + at.x, y + at.y - 1];
     const [kx, ky] = [Math.round(x + at.x / 2) - knee, Math.round(fy - h / 2)];
-    put(layer().line(x, y - h, kx, ky, ch, w).line(kx, ky, fx, fy, ch, w).rect(fx, fy, toe, 1, ch));
+    foot(layer().line(x, y - h, kx, ky, ch, w).line(kx, ky, fx, fy, ch, w).rect(fx, fy, toe, 1, ch));
   }
 }
 /** 두 발을 모아 뛰는 새의 다리. */
@@ -63,11 +63,11 @@ export function perch({ layer, put }: Pen, x: number, y: number, h: number, ch: 
 }
 export type Leg = [hipX: number, hipY: number, kneeX: number, kneeY: number, footX: number, footY: number, phase: number];
 /** 벌레의 꺾인 다리. */
-export function crawl({ layer, put }: Pen, v: View, legs: Leg[], ch: string, sole = ch) {
+export function crawl({ layer, put, foot = put }: Pen, v: View, legs: Leg[], ch: string, sole = ch) {
   for (const [hx, hy, kx, ky, fx, fy, phase] of legs) {
     const at = stepAt(v, phase);
     const bend = Math.round(at.x / 2);
-    put(layer().line(hx, hy, kx + bend, ky, ch).line(kx + bend, ky, fx + at.x, fy + at.y - 1, ch).rect(fx + at.x, fy + at.y - 2, 1, 2, sole));
+    foot(layer().line(hx, hy, kx + bend, ky, ch).line(kx + bend, ky, fx + at.x, fy + at.y - 1, ch).rect(fx + at.x, fy + at.y - 2, 1, 2, sole));
   }
 }
 

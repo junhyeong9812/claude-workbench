@@ -42,7 +42,8 @@ function body({ layer, put }: Pen, v: View) {
     put(d, aside, up);
   };
   const scarf = () => {
-    const [dx, dy] = [aside + (ahead >> 1), act === "sniff" ? 2 : nod];
+    // 앞모습에서 발자국을 살필 때는 숙인 머리가 덮지 않게 머리와 함께 내려간다
+    const [dx, dy] = act !== "sniff" ? [aside + (ahead >> 1), nod] : back ? [ahead >> 1, 2] : [ahead, nod];
     put(layer().blob([[-5, -12], [7, -12], [7, -9], [1, -7.4], [-5, -9]], SCARF), dx, dy);
   };
   const head = () => {
@@ -66,6 +67,7 @@ function body({ layer, put }: Pen, v: View) {
 export const dragon: Animal = {
   name: "아기 용",
   tall: 28,
+  leap: 7,
   aside: -7,
   stride: 12,
   hold: (v) => {

@@ -1,6 +1,6 @@
 // 집과 농장의 동물. 오른쪽 앞을 보는 모습으로 찍는다(왼쪽은 부르는 쪽이 뒤집는다).
 import type { Dots, Fill } from "../dots";
-import { four, type Limbs, whole } from "../forms";
+import { four, type Limbs, stout } from "../forms";
 import { ball, bob, eyes, feet, type Foot, hop, nodOf, pawsBack, SCARF, scarf, solesBack, stepAt, tones } from "../limbs";
 import type { View } from "../petparts";
 
@@ -104,6 +104,7 @@ const rabbit = four({
   name: "토끼",
   stride: 24,
   tall: 32,
+  leap: 7,
   spots: { top: [4, -27] },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -338,6 +339,7 @@ const goat = four({
   name: "염소",
   stride: 24,
   tall: 28,
+  leap: 3,
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
     const { up, squat, x: ahead, y: sole } = hop(v, 3);
@@ -481,6 +483,7 @@ const donkey = four({
   name: "당나귀",
   stride: 12,
   tall: 32,
+  sniff: { nod: 6, ahead: 4 },
   spots: { top: [4, -27] },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -531,6 +534,7 @@ const alpaca = four({
   name: "알파카",
   stride: 12,
   tall: 34,
+  chest: true,
   spots: { top: [4, -31], mouth: [4, -14] },
   sniff: { nod: 6, ahead: 2 },
   front(pen, v) {
@@ -568,7 +572,7 @@ const alpaca = four({
 });
 
 /** 햄스터: 목이 없는 공. 볼주머니가 터질 듯하고 두 손에 씨앗을 쥔다. 잔발로 쪼르르 간다. */
-const hamster = whole({
+const hamster = stout({
   name: "햄스터",
   stride: 8,
   tall: 21,
@@ -613,6 +617,7 @@ const mouse = four({
   name: "생쥐",
   stride: 8,
   tall: 23,
+  sniff: { nod: 4, ahead: 4 },
   spots: { top: [3, -21], mouth: [6, -2] },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;

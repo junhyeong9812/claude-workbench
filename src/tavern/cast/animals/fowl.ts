@@ -1,6 +1,6 @@
 // 걷는 새. 오른쪽 앞을 보는 모습으로 찍는다(왼쪽은 부르는 쪽이 뒤집는다).
 import type { Dots, Point } from "../dots";
-import { bird, whole } from "../forms";
+import { bird, stout } from "../forms";
 import { bob, eyes, feet, nodOf, SCARF, scarf, shaggy, shanks, sided, solesBack, tones } from "../limbs";
 
 /** 부채 모양: 가운데, 반지름, 시작과 끝 각도, 깃의 수. 가장자리가 깃마다 둥글다. */
@@ -60,7 +60,7 @@ const duck = bird({
 });
 
 /** 병아리: 머리와 몸이 한 덩어리인 노란 공. 짧은 날개를 파닥이며 종종거린다. */
-const chick = whole({
+const chick = stout({
   name: "병아리",
   stride: 8,
   tall: 23,
@@ -175,7 +175,8 @@ const peacock = bird({
     const { layer, put, head, neck } = pen, { walking, q } = v;
     const up = bob(v), nod = nodOf(v, up);
     const sway = walking ? (q % 12 < 6 ? 0.03 : -0.03) : 0;
-    shanks(pen, v, solesBack(v), 5, "r", "k");
+    // 걸을 때 왼발이 부채 밖으로 나가므로 다리가 1px 더 길어야 몸에 닿는다
+    shanks(pen, v, solesBack(v), v.walking ? 6 : 5, "r", "k");
     head(layer().poly([[12, -20], [15.4, -17.4], [11, -16.6]], "y"), 0, nod);
     const h = layer().line(4, -25, 2, -28, "b").line(7, -25, 7, -29, "b").line(10, -25, 12, -28, "b").rect(1, -29, 2, 2, "c").rect(7, -30, 2, 2, "c").rect(12, -29, 2, 2, "c");
     head(h.blob([[1, -19], [3, -23.4], [7, -24.6], [11, -23.4], [13, -19], [11, -15], [7, -14], [3, -15]], tones("a", "b", "O")), 0, nod);
@@ -199,6 +200,7 @@ const flamingo = bird({
   name: "홍학",
   stride: 16,
   tall: 32,
+  chest: true,
   spots: (v) => ({ top: [5, -30], mouth: v.back ? [7, -17] : [10, -15] }),
   front(pen, v) {
     const { layer, put, head, neck, lean: { ahead: dx, nod: dy } } = pen, { walking, q } = v;
@@ -243,6 +245,7 @@ const swan = bird({
   name: "백조",
   stride: 12,
   tall: 32,
+  chest: true,
   spots: (v) => ({ top: [6, -30], mouth: v.back ? [8, -16] : [12, -16] }),
   front(pen, v) {
     const { layer, put, head, neck, lean: { ahead: dx, nod: dy } } = pen, { walking, q } = v;
@@ -287,6 +290,7 @@ const ostrich = bird({
   name: "타조",
   stride: 20,
   tall: 32,
+  chest: true,
   spots: (v) => ({ top: [6, -29], mouth: v.back ? [7, -18] : [11, -17] }),
   front(pen, v) {
     const { layer, put, head, neck, lean: { ahead: dx, nod: dy } } = pen, { walking, q } = v;
@@ -329,6 +333,7 @@ const pigeon = bird({
   name: "비둘기",
   stride: 12,
   tall: 26,
+  chest: true,
   spots: (v) => ({ top: [4, -25], mouth: v.back ? [6, -11] : [11, -10] }),
   sniff: { nod: 5, ahead: 3 },
   front(pen, v) {

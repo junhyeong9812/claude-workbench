@@ -61,6 +61,7 @@ const griffin = four({
   name: "그리핀",
   stride: 16,
   tall: 28,
+  leap: 3,
   spots: (v) => ({ top: [v.back ? 3 : 4, -24], mouth: v.back ? [9, -8] : [7, -5] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -110,6 +111,7 @@ const phoenix = bird({
   name: "불사조",
   stride: 16,
   tall: 31,
+  leap: 4,
   spots: { top: [2, -24], mouth: [7, -10] },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -213,6 +215,7 @@ const cerberus = four({
   name: "케르베로스",
   stride: 12,
   tall: 30,
+  leap: 3,
   spots: (v) => ({ top: v.cargo === "planks" ? [2, v.back ? -29 : -26] : v.back ? [2, -26] : [1, -21] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;

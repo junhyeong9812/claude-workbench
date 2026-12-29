@@ -1,5 +1,5 @@
 // 바다의 동물. 오른쪽 앞을 보는 모습으로 찍는다(왼쪽은 부르는 쪽이 뒤집는다).
-import { low, whole } from "../forms";
+import { afloat, low } from "../forms";
 import { bob, eyes, feet, hop, nodOf, scarf, sided, stepAt, tones } from "../limbs";
 import type { View } from "../petparts";
 
@@ -8,6 +8,7 @@ const seal = low({
   name: "물범",
   stride: 16,
   tall: 25,
+  leap: 3,
   spots: (v) => ({ top: [2, -23], mouth: v.back ? [6, -8] : [9, -6] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -94,6 +95,7 @@ const crab = low({
   name: "게",
   stride: 8,
   tall: 24,
+  chest: true,
   spots: (v) => ({ top: [0, -20], mouth: v.back ? [6, -7] : [9, -3] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -189,10 +191,11 @@ const tide = ({ walking, q }: View) => (walking ? (q / 16) * Math.PI * 2 : (q % 
 const wave = (v: View, k: number, y: number) => Math.round(Math.sin(tide(v) + k * 1.3 + y * 0.55) * 1.3) - (v.walking ? Math.round((y + 16) / 5) : 0);
 
 /** 해파리: 둥근 갓과 그 아래로 물결치는 촉수. 갓을 오므렸다 펴며 공중에 떠서 간다. */
-const jellyfish = whole({
+const jellyfish = afloat({
   name: "해파리",
   stride: 16,
   tall: 34,
+  leap: 3,
   spots: (v) => ({ top: [1, -31], mouth: v.back ? [0, -3] : [5, -5] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -239,10 +242,11 @@ const jellyfish = whole({
 });
 
 /** 고래: 머리가 몸의 거의 전부인 둥근 몸, 치켜든 갈래 꼬리, 뿜는 물줄기. 공중을 헤엄친다. */
-const whale = whole({
+const whale = afloat({
   name: "고래",
   stride: 20,
   tall: 30,
+  leap: 3,
   spots: { top: [4, -26], mouth: [6, 2] },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;

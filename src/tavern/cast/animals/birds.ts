@@ -1,6 +1,6 @@
 // 날거나 뛰는 새. 오른쪽 앞을 보는 모습으로 찍는다(왼쪽은 부르는 쪽이 뒤집는다).
 import type { Point } from "../dots";
-import { bird, whole } from "../forms";
+import { afloat, bird } from "../forms";
 import { beatOf, bob, eyes, hop, nodOf, perch, riseOf, SCARF, scarf, shanks, sided, solesBack, tones } from "../limbs";
 
 /** 부엉이: 알 모양, 둥근 얼굴판. 날아서 간다. */
@@ -8,6 +8,7 @@ const owl = bird({
   name: "부엉이",
   stride: 16,
   tall: 26,
+  leap: 6,
   spots: { mouth: [1, -6], top: [1, -21] },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -59,6 +60,7 @@ const sparrow = bird({
   name: "참새",
   stride: 16,
   tall: 21,
+  leap: 5,
   spots: (v) => ({ mouth: v.back ? [6, -6] : [8, -5] }),
   sniff: { nod: 4, ahead: 4 },
   front(pen, v) {
@@ -136,6 +138,7 @@ const parrot = bird({
   name: "앵무새",
   stride: 16,
   tall: 30,
+  leap: 8,
   spots: (v) => ({ top: [1, -26], mouth: v.back ? [5, -9] : [6, -7] }),
   sniff: { nod: 5, ahead: 4 },
   front(pen, v) {
@@ -190,6 +193,7 @@ const eagle = bird({
   name: "독수리",
   stride: 16,
   tall: 28,
+  leap: 8,
   spots: (v) => ({ top: [1, -26], mouth: v.back ? [6, -9] : [8, -7] }),
   sniff: { nod: 4, ahead: 4 },
   front(pen, v) {
@@ -245,6 +249,7 @@ const toucan = bird({
   name: "큰부리새",
   stride: 16,
   tall: 29,
+  leap: 5,
   spots: (v) => ({ top: [-2, -27], mouth: v.back ? [9, -9] : [10, -8] }),
   sniff: { nod: 5, ahead: 4 },
   front(pen, v) {
@@ -280,7 +285,7 @@ const toucan = bird({
 });
 
 /** 벌새: 바늘처럼 긴 부리, 손톱만 한 초록 몸. 서 있을 때도 떠서 날개를 떤다. */
-const hummingbird = whole({
+const hummingbird = afloat({
   name: "벌새",
   stride: 16,
   tall: 29,
@@ -319,6 +324,7 @@ const puffin = bird({
   name: "퍼핀",
   stride: 16,
   tall: 28,
+  leap: 6,
   spots: (v) => ({ top: [0, -26], mouth: v.back ? [7, -9] : [9, -8] }),
   sniff: { nod: 4, ahead: 4 },
   front(pen, v) {
@@ -370,6 +376,7 @@ const gull = bird({
   name: "갈매기",
   stride: 16,
   tall: 26,
+  leap: 10,
   spots: (v) => ({ top: [3, -24], mouth: v.back ? [8, -9] : [11, -9] }),
   sniff: { nod: 5, ahead: 4 },
   front(pen, v) {

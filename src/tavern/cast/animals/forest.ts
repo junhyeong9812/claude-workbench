@@ -54,6 +54,7 @@ const squirrel = sitter({
   name: "다람쥐",
   stride: 20,
   tall: 28,
+  leap: 5,
   arms: { far: "8", near: "8", at: [-6, 5, -9] },
   spots: { top: [1, -24], mouth: [4, -7] },
   front(pen, v) {
@@ -400,6 +401,7 @@ const boar = four({
   name: "멧돼지",
   stride: 12,
   tall: 23,
+  sniff: { nod: 5, ahead: 4 },
   spots: (v) => ({ top: v.back ? [7, -21] : [4, -22], mouth: [6, -2] }),
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
@@ -694,6 +696,7 @@ const badger = four({
   name: "오소리",
   stride: 8,
   tall: 19,
+  sniff: { nod: 3, ahead: 4 },
   front(pen, v) {
     const { layer, put, head, neck } = pen, { walking, q } = v;
     const up = bob(v);
