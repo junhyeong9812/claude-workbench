@@ -22,6 +22,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { TimelineItem } from "../types";
 import { lookupSessionId, lookupSessionUuid } from "../state/claudeStatus";
+import { fetchSubagentRecord } from "../state/runningSessions";
 
 export interface TokenUsage {
   input: number;
@@ -376,12 +377,8 @@ export function useTimelineState(
         return;
       }
       commit({ state: "loading", sig });
-      invoke<TimelineItem[]>("claude_subagent_items", {
-        project: src.project,
-        uuid: src.uuid,
-        agentId,
-      })
-        .then((its) => commit({ state: "ready", sig, items: its ?? [] }))
+      fetchSubagentRecord(src.project, src.uuid, agentId)
+        .then(({ items }) => commit({ state: "ready", sig, items }))
         .catch(() => commit({ state: "error", sig }));
     },
     [putLazy],

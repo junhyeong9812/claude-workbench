@@ -22,8 +22,9 @@ use crate::timeline::{Timeline, TokenUsage};
 mod blocks;
 mod extract;
 
-use blocks::apply_blocks;
+use blocks::{apply_blocks, LastAnswer};
 use extract::{concat_text_blocks, is_interrupt_text, parse_usage};
+pub(crate) use extract::{locations_from_input, map_tool_kind};
 
 /// A [`Timeline`] fed line-by-line from one session's JSONL file. One file is
 /// one session; `session_id` is the file's UUID, used as a fallback when a
@@ -42,6 +43,7 @@ pub struct JsonlMapper {
     current_turn: u64,
     turns: BTreeMap<u64, String>,
     answers: BTreeMap<u64, String>,
+    last_answer: LastAnswer,
     dates: BTreeMap<u64, String>,
     tokens: BTreeMap<u64, TokenUsage>,
     /// Most recent assistant `message.model` seen — the current session model,
@@ -61,6 +63,7 @@ impl JsonlMapper {
             current_turn: 0,
             turns: BTreeMap::new(),
             answers: BTreeMap::new(),
+            last_answer: LastAnswer::default(),
             dates: BTreeMap::new(),
             tokens: BTreeMap::new(),
             model: None,
@@ -129,6 +132,7 @@ impl JsonlMapper {
                     self.timeline.cancel_open();
                     return Vec::new();
                 }
+                self.last_answer = LastAnswer::default();
                 self.current_turn += 1;
                 self.turns.insert(self.current_turn, p);
                 if let Some(d) = date {
@@ -141,6 +145,9 @@ impl JsonlMapper {
         // Otherwise: assistant tool_use + text(answer), or user tool_result blocks.
         match content {
             Some(Content::Blocks(blocks)) => {
+                if is_assistant {
+                    self.last_answer.follow(blocks);
+                }
                 let (touched, answer) = apply_blocks(
                     &mut self.timeline,
                     &session,
@@ -184,6 +191,13 @@ impl JsonlMapper {
     /// turn → concatenated assistant answer text.
     pub fn answers(&self) -> &BTreeMap<u64, String> {
         &self.answers
+    }
+
+    /// What was said last, if nothing was asked or done after it: `answers` also
+    /// holds what was said between the turn's tool calls. A subagent that hands its
+    /// report to its caller with a tool call answers with that report.
+    pub fn last_answer(&self) -> Option<&str> {
+        self.last_answer.text.as_deref()
     }
 
     /// turn → YYYY-MM-DD (the record's UTC day).

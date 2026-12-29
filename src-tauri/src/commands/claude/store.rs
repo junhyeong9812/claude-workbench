@@ -1,6 +1,7 @@
 //! 저장 스냅샷·원문 detail·세션 CRUD 커맨드 — P5 B-c 분할. 절단은 IPC 반환
 //! 경계만(P1 계약 — cap_content는 timeline 소유).
 
+use core_lib::jsonl::agent_transcripts;
 use core_lib::TimelineItem;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -87,18 +88,18 @@ pub async fn claude_item_detail(
     .map_err(|_| AppError::new("Detail lookup task failed"))?
 }
 
-/// 메모리 1단계 B: 완료 서브에이전트의 아이템 본문 — 펼칠 때만 조회한다.
+/// 메모리 1단계 B: 서브에이전트 하나가 한 일과 마지막 답 — 펼칠 때만 조회한다.
 ///
 /// 폴 payload는 완료 에이전트의 메타(진행도·상태)만 싣는다(`SubagentFrame`).
-/// 본문의 정본은 `<uuid>/subagents/agent-<id>.jsonl`이므로 여기서 그때그때
-/// 재파싱한다 — `claude_item_detail`과 같은 lazy 패턴이고, 절단도 같은 IPC
-/// 경계 규칙(`cap_content`)을 따른다.
+/// 본문의 정본은 서브에이전트의 전사이므로 여기서 그때그때 재파싱한다 —
+/// `claude_item_detail`과 같은 lazy 패턴이고, 절단도 같은 IPC 경계 규칙
+/// (`cap_content`)을 따른다.
 #[tauri::command]
 pub async fn claude_subagent_items(
     project: String,
     uuid: String,
     agent_id: String,
-) -> Result<Vec<TimelineItem>, AppError> {
+) -> Result<core_lib::jsonl::SubagentRecord, AppError> {
     // uuid·agent_id 둘 다 경로 조각이 된다 — 커맨드 경계에서 형식을 못박는다
     // (`claude_item_detail`과 동일한 방어선).
     if !core_lib::snapshot::is_safe_uuid(&uuid) || !core_lib::snapshot::is_safe_uuid(&agent_id) {
@@ -107,22 +108,11 @@ pub async fn claude_subagent_items(
     tauri::async_runtime::spawn_blocking(move || {
         let root = core_lib::jsonl::claude_projects_root()
             .ok_or_else(|| AppError::new("Cannot locate the Claude projects root"))?;
-        let jsonl = core_lib::jsonl::find_session_jsonl(&root, &uuid)
-            .map_err(|e| AppError::new(io_message("Locate transcript", &e)))?
-            .ok_or_else(|| AppError::new("Session transcript not found"))?;
-        // 폴 루프와 동일한 규칙: <jsonl stem>/subagents/agent-<id>.jsonl.
-        let path = jsonl
-            .with_extension("")
-            .join("subagents")
-            .join(format!("agent-{agent_id}.jsonl"));
-        if !path.is_file() {
-            return Err(AppError::new("Subagent transcript not found"));
-        }
-        let mut st = core_lib::jsonl::SessionTail::new(project, agent_id, path);
-        st.poll().map_err(|e| AppError::new(io_message("Read subagent transcript", &e)))?;
-        let mut items = st.timeline().items().to_vec();
-        super::timeline::cap_content(&mut items);
-        Ok(items)
+        let mut record = core_lib::jsonl::read_subagent(&root, &project, &uuid, &agent_id)
+            .map_err(|e| AppError::new(io_message("Read subagent transcript", &e)))?
+            .ok_or_else(|| AppError::new("Subagent transcript not found"))?;
+        super::timeline::cap_content(&mut record.items);
+        Ok(record)
     })
     .await
     .map_err(|_| AppError::new("Subagent lookup task failed"))?
@@ -183,6 +173,106 @@ pub async fn claude_external_sessions(
         eprintln!("claude_external_sessions: 조회 태스크 실패 — 빈 목록으로 응답합니다 ({e})");
         core_lib::external::ExternalListing::default()
     })
+}
+
+/// Every Claude session running on this machine, wherever it was opened
+/// (`core::session_registry`). Runs off the UI thread — it reads transcripts from
+/// the end and starts `ps` and `git` (~0.1 s for three sessions).
+#[tauri::command]
+pub async fn claude_running_sessions(
+) -> Result<Vec<core_lib::session_registry::RegisteredSession>, AppError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let projects_root = core_lib::jsonl::claude_projects_root()
+            .ok_or_else(|| AppError::new("Claude home not found"))?;
+        core_lib::session_registry::list_sessions(
+            &projects_root.with_file_name("sessions"),
+            &projects_root,
+            core_lib::session_registry::is_session_process,
+        )
+        .map_err(|e| {
+            eprintln!("claude_running_sessions: 도는 세션을 확인하지 못했습니다 ({e})");
+            AppError::new(io_message("Running session lookup", &e))
+        })
+    })
+    .await
+    .map_err(|_| AppError::new("Running session lookup task failed"))?
+}
+
+/// One row of [`PastListing`].
+#[derive(Serialize)]
+pub struct PastRow {
+    #[serde(flatten)]
+    session: core_lib::past::PastSession,
+    /// The project of the tab this app has it open in: go there instead.
+    open_in_app: Option<String>,
+}
+
+/// What can be opened at one table of the tavern.
+#[derive(Serialize)]
+pub struct PastListing {
+    sessions: Vec<PastRow>,
+    /// Why no new session can be started in the folder; `null` when one can.
+    no_start: Option<core_lib::past::NoStart>,
+}
+
+/// Where the sessions' transcripts are, and where the CLI says which it has open.
+pub(super) fn claude_dirs() -> Result<(std::path::PathBuf, std::path::PathBuf), AppError> {
+    let projects = core_lib::jsonl::claude_projects_root()
+        .ok_or_else(|| AppError::new("Claude 전사 디렉토리를 찾을 수 없습니다."))?;
+    let sessions = projects.with_file_name("sessions");
+    Ok((projects, sessions))
+}
+
+/// The past sessions of the project whose folder is `repo` (`core::past`). Runs off
+/// the UI thread — the first call reads every transcript back to its last edit.
+#[tauri::command]
+pub async fn claude_past_sessions(app: AppHandle, repo: String) -> Result<PastListing, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (projects, sessions) = claude_dirs()?;
+        let base = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| AppError::new("앱 데이터 경로를 찾을 수 없습니다."))?;
+        let listed = core_lib::past::list_past(&projects, &base, &repo, |paths| {
+            core_lib::past::probe(&sessions, paths)
+        })
+        .map_err(|e| {
+            eprintln!("claude_past_sessions: 지난 세션을 읽지 못했습니다 ({e})");
+            AppError::new(match e.kind() {
+                std::io::ErrorKind::PermissionDenied => "Claude 기록 폴더를 볼 권한이 없습니다.",
+                _ => "Claude 기록 폴더를 읽을 수 없습니다.",
+            })
+        })?;
+        let mut open = super::runtime::open_sessions(&app)?;
+        let sessions = listed
+            .into_iter()
+            .map(|session| PastRow { open_in_app: open.remove(&session.uuid), session })
+            .collect();
+        Ok(PastListing { sessions, no_start: core_lib::past::no_start(&repo) })
+    })
+    .await
+    .map_err(|_| AppError::new("지난 세션을 읽는 일이 중간에 멈췄습니다."))?
+}
+
+/// May past session `uuid`, started in `cwd`, be opened now? Asked when its row is
+/// pressed; [`super::runtime::claude_open_or_attach`] asks once more.
+#[tauri::command]
+pub async fn claude_check_past(
+    app: AppHandle,
+    uuid: String,
+    cwd: String,
+) -> Result<core_lib::past::OpenCheck, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (projects, sessions) = claude_dirs()?;
+        let open = super::runtime::open_sessions(&app)?;
+        let check = core_lib::past::check_past(&projects, &uuid, &cwd, open.get(&uuid).map(String::as_str), |paths| {
+            core_lib::past::probe(&sessions, paths)
+        });
+        // Before the answer: the screen may change as soon as it is there.
+        super::runtime::chosen(&app, uuid, check)
+    })
+    .await
+    .map_err(|_| AppError::new("세션을 확인하는 일이 중간에 멈췄습니다."))?
 }
 
 /// Load a saved session's full timeline snapshot, to seed the panel on reopen.
@@ -330,47 +420,6 @@ struct AgentMeta {
     /// 중첩이면 띄운 에이전트의 id(없으면 본 세션이 띄웠다).
     parent: Option<String>,
     label: Option<String>,
-}
-
-/// 서브에이전트 전사의 위치 — `subagents/agent-<id>.jsonl`, 그리고 워크플로가 띄운
-/// 것은 `subagents/workflows/<wf>/agent-<id>.jsonl`(실측: meta 6,129개 중 214개).
-///
-/// 폴더가 **없으면** 그런 기록이 없는 것이다(빈 맵). 폴더나 그 항목을 **읽지
-/// 못하면** 오류다 — 빈 맵으로 두면 그 턴의 서브에이전트 수정이 소리 없이 빠진다.
-fn agent_transcripts(
-    sub_dir: &std::path::Path,
-) -> std::io::Result<std::collections::BTreeMap<String, std::path::PathBuf>> {
-    fn scan(
-        dir: &std::path::Path,
-        out: &mut std::collections::BTreeMap<String, std::path::PathBuf>,
-        workflows: bool,
-    ) -> std::io::Result<()> {
-        let entries = match std::fs::read_dir(dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        for entry in entries {
-            let f = entry?.path();
-            let Some(name) = f.file_name().and_then(|n| n.to_str()) else { continue };
-            if workflows && name == "workflows" && f.is_dir() {
-                for wf in std::fs::read_dir(&f)? {
-                    let wf = wf?.path();
-                    if wf.is_dir() {
-                        scan(&wf, out, false)?;
-                    }
-                }
-                continue;
-            }
-            if let Some(aid) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".jsonl")) {
-                out.entry(aid.to_string()).or_insert(f);
-            }
-        }
-        Ok(())
-    }
-    let mut out = std::collections::BTreeMap::new();
-    scan(sub_dir, &mut out, true)?;
-    Ok(out)
 }
 
 /// 서브에이전트 전사마다 그 meta(meta 파일이 없거나 깨졌으면 None — "귀속할 수

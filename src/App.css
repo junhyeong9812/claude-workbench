@@ -261,11 +261,13 @@ body {
   outline: 2px solid var(--accent-bright);
   outline-offset: 1px;
 }
-.toolbar-btn:disabled {
+.toolbar-btn:disabled,
+.toolbar-btn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;
 }
-.toolbar-btn:disabled:hover {
+.toolbar-btn:disabled:hover,
+.toolbar-btn[aria-disabled="true"]:hover {
   background: var(--bg);
   border-color: var(--border);
 }
@@ -828,7 +830,7 @@ body {
 /* 더 좁아지면 제목은 아예 자리를 비운다(빈 말줄임 + 10px gap 회수).
    `:not(:only-child)` — 팝아웃 창의 툴바는 제목 **하나뿐**이라, 거기서 숨기면
    그 창의 유일한 정보(공유 활성 프로젝트)가 사라진다. */
-@container toolbar (max-width: 430px) {
+@container toolbar (max-width: 470px) {
   .toolbar-title:not(:only-child) {
     display: none;
   }
@@ -6220,4 +6222,673 @@ body {
   flex: 0 0 auto;
   font-size: 0.9em;
   opacity: 0.7;
+}
+
+/* ---- 주점 화면 — 캔버스가 남은 자리를 채우고, 엔진이 그 안에서 정수 배로 그린다 ---- */
+.tavern-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.tavern-view:focus {
+  outline: none;
+}
+.tavern-stage {
+  position: absolute;
+  inset: 0;
+}
+.tavern-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+/* 그림 대신 읽히는 세션 목록 — 화면에는 키보드로 들어왔을 때만 보인다 */
+.tavern-list {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.tavern-list button {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+.tavern-list:has(:focus-visible) {
+  left: 12px;
+  top: 12px;
+  box-sizing: border-box;
+  width: min(420px, calc(100% - 24px));
+  height: auto;
+  max-height: calc(100% - 24px);
+  padding: 6px;
+  overflow-y: auto;
+  clip-path: none;
+  list-style: none;
+  border-radius: 6px;
+  background: rgba(29, 24, 32, 0.95);
+  color: #f4ead8;
+}
+.tavern-list:has(:focus-visible) button {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  border-radius: 4px;
+}
+.tavern-list button:focus-visible {
+  outline: 2px solid #ffd27a;
+  outline-offset: -1px;
+}
+/* 이름표의 바탕은 앱의 테마를 따르지 않는다 — 언제나 그림 위에 놓인다 */
+.tavern-tags {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.tavern-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  max-width: 180px;
+  padding: 0 5px;
+  border-left: 2px solid var(--tavern-cloak);
+  border-radius: 3px;
+  background: rgba(20, 15, 22, 0.86);
+  color: #f4ead8;
+  font-size: 11px;
+  line-height: 15px;
+}
+.tavern-tag[hidden] {
+  display: none;
+}
+.tavern-tag > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tavern-plate {
+  border: 1px solid var(--tavern-cloak);
+  border-radius: 4px;
+  padding: 0 7px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+}
+/* 테이블과 카운터의 이름표만 누를 수 있다. 바깥 4px까지 눌린다 */
+button.tavern-plate {
+  font-family: inherit;
+  text-align: center;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.tavern-plate::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.tavern-plate:hover {
+  background: rgba(74, 56, 78, 0.95);
+}
+.tavern-plate:focus-visible {
+  outline: 2px solid #ffd27a;
+  outline-offset: 1px;
+}
+/* 펫의 주인 이름 — 여럿이 늘어서도 읽히게 짧게 자른다. 전체 이름은 마우스를 올리면 나온다 */
+.tavern-owner {
+  max-width: 84px;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 13px;
+}
+/* 카운터는 여러 프로젝트가 함께 써서 길어진다 — 이름 하나하나는 줄이지 않고 줄을 바꾼다 */
+.tavern-plate > div {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.tavern-tip {
+  max-width: 340px;
+  padding: 5px 10px;
+  border: 1px solid var(--tavern-cloak);
+  border-radius: 6px;
+  background: rgba(29, 24, 32, 0.95);
+  font-size: 13px;
+  line-height: 19px;
+}
+.tavern-tip > div:first-child {
+  color: #ffffff;
+  font-weight: 600;
+}
+.tavern-tip > div:nth-child(n + 3) {
+  color: #d3c6b2;
+  font-size: 12px;
+}
+/* 주점에서 누른 것의 창 — 누른 곳의 반대쪽에 서서 주점이 보인다 */
+.tavern-dialog {
+  position: fixed;
+  inset: 12px auto;
+  width: 440px;
+  height: min(680px, calc(100vh - 24px));
+  max-height: none;
+  margin: auto 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+.tavern-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.tavern-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.15);
+}
+.tavern-dialog-left {
+  left: 12px;
+}
+.tavern-dialog-right {
+  right: 12px;
+}
+.tavern-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.tavern-dialog-head i {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+.tavern-dialog-head h2 {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 13px;
+}
+.tavern-dialog-subject {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-dim);
+}
+/* 이름만 자른다 — 바깥에서 자르면 선택칸의 초점 테두리까지 잘린다 */
+.tavern-dialog-subject span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tavern-dialog-subject select {
+  width: 100%;
+  height: 26px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+/* 겉모습 고르기. 칸의 폭은 LookDialog.tsx의 SLOT_SIZE를 두 배로 그린 그림에 맞춘다 */
+.tavern-look-slots {
+  display: grid;
+  grid-template-columns: 94px 94px 110px 94px;
+  gap: 6px;
+  padding: 0 14px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.tavern-look-slots button,
+.tavern-look-choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 3px 0;
+  overflow: hidden;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-look-slots button:hover,
+.tavern-look-choice:hover {
+  background: var(--bg-hover);
+}
+.tavern-look-slots button[aria-selected="true"],
+.tavern-look-on,
+.tavern-look-on:hover {
+  background: var(--sel-bg);
+  border-color: var(--accent-bright);
+  box-shadow: inset 0 0 0 1px var(--accent-bright);
+}
+.tavern-look-slots button:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+}
+/* :has를 모르는 엔진은 규칙을 통째로 버리므로 위와 나눠 둔다 */
+.tavern-look-choice:has(:focus-visible) {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 1px;
+}
+/* 그림의 바탕은 테마를 따르지 않는 주점 바닥의 색이다 — 검은 동물과 흰 동물이 모두 보인다 */
+.tavern-look canvas {
+  margin: 2px 0;
+  border-radius: 4px;
+  background: #6b5145;
+  image-rendering: pixelated;
+}
+/* 자동: 여러 직업을 작게 */
+.tavern-look-auto {
+  display: grid;
+  grid-template-columns: repeat(2, 40px);
+  margin: 2px 0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.tavern-look .tavern-look-auto canvas {
+  margin: 0;
+  border-radius: 0;
+}
+.tavern-look small {
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.tavern-look-choice small {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  margin: 0;
+  line-height: 14px;
+  color: #f4ead8;
+  background: rgba(20, 15, 22, 0.86);
+}
+.tavern-look-choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.tavern-look-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tavern-look-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 0;
+  color: var(--fg-dim);
+}
+.tavern-look-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 8px;
+}
+.tavern-look-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px 10px;
+  scroll-padding: 28px 0 8px;
+}
+.tavern-look-groups + .tavern-look-list {
+  border-top: 1px solid var(--border);
+}
+/* 묶음의 이름은 위에 붙어 있어서, 묶음으로 갈 때는 이름의 자리를 비우지 않는다 */
+.tavern-look-list section {
+  scroll-margin-top: -28px;
+}
+.tavern-look-list p {
+  margin: 8px 0;
+  color: var(--fg-dim);
+  word-break: keep-all;
+}
+.tavern-look-list h3 {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  margin: 0;
+  padding: 6px 0;
+  font-size: 12px;
+  background: var(--bg-alt);
+}
+.tavern-look-jobs,
+.tavern-look-pets {
+  display: grid;
+  gap: 6px;
+}
+.tavern-look-jobs {
+  grid-template-columns: repeat(4, 1fr);
+}
+.tavern-look-pets {
+  grid-template-columns: repeat(5, 1fr);
+}
+.tavern-look-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.tavern-look-foot span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tavern-look-foot .tavern-look-unsaved {
+  color: var(--st-fail);
+}
+/* 의뢰 수첩 — 한 줄에 서브에이전트 하나 */
+.tavern-ledger {
+  width: min(520px, calc(100vw - 24px));
+}
+.tavern-ledger-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 10px;
+  color: var(--fg-dim);
+}
+.tavern-ledger-find input {
+  flex: 1;
+  min-width: 0;
+}
+.tavern-ledger-find select {
+  height: 26px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.tavern-ledger-find span {
+  min-width: 48px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tavern-ledger-notice:not(:empty) {
+  padding: 8px 14px;
+  color: var(--st-fail);
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border);
+}
+/* 읽던 줄은 HeldList가 붙잡는다 — 브라우저가 함께 옮기면 두 번 움직인다 */
+.tavern-ledger-list {
+  position: relative;
+  padding-top: 6px;
+  overflow-anchor: none;
+  border-top: 1px solid var(--border);
+}
+.tavern-ledger-list ul,
+.tavern-ledger-list ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tavern-ledger-row {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  align-items: center;
+  column-gap: 10px;
+  width: 100%;
+  padding: 3px 6px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-ledger-row canvas {
+  grid-row: span 2;
+  image-rendering: pixelated;
+}
+.tavern-ledger-row:hover {
+  background: var(--bg-hover);
+}
+.tavern-ledger-row[aria-expanded="true"] {
+  background: var(--sel-bg);
+}
+.tavern-ledger-row:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+.tavern-ledger-job {
+  align-self: end;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-job {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.tavern-ledger-notes {
+  display: flex;
+  gap: 10px;
+  align-self: start;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.tavern-ledger-notes time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.tavern-ledger-running {
+  color: var(--st-warn);
+}
+.tavern-ledger-finished {
+  color: var(--st-ok);
+}
+.tavern-ledger-stopped {
+  color: var(--st-fail);
+}
+/* 펼친 줄의 바탕에서는 흐린 글과 상태의 색이 잘 읽히지 않는다 */
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-notes {
+  color: var(--fg);
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-running {
+  color: color-mix(in srgb, var(--st-warn) 50%, var(--fg));
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-finished {
+  color: color-mix(in srgb, var(--st-ok) 50%, var(--fg));
+}
+.tavern-ledger-row[aria-expanded="true"] .tavern-ledger-stopped {
+  color: color-mix(in srgb, var(--st-fail) 50%, var(--fg));
+}
+.tavern-ledger-record {
+  margin: 2px 0 10px 16px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+.tavern-ledger-record h3 {
+  position: static;
+}
+.tavern-ledger-record p {
+  margin: 2px 0 6px;
+}
+.tavern-ledger-record .tavern-ledger-unread {
+  color: var(--st-fail);
+  overflow-wrap: anywhere;
+}
+.tavern-ledger-record .timeline-detail-text {
+  background: var(--bg);
+}
+.tavern-ledger-record .timeline-item {
+  padding: 2px 0;
+  cursor: default;
+}
+.tavern-ledger-record .timeline-item:hover {
+  background: none;
+}
+.tavern-ledger-record ol:focus {
+  outline: none;
+}
+/* 세션 열기 — 한 줄에 지난 세션 하나 */
+.tavern-open-button {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 5px 12px;
+  font: inherit;
+  font-weight: 600;
+  color: #ffffff;
+  background: rgba(20, 15, 22, 0.86);
+  border: 1px solid #ffd27a;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-open-button:hover {
+  background: rgba(74, 56, 78, 0.95);
+}
+.tavern-open-button:focus-visible {
+  outline: 2px solid #ffd27a;
+  outline-offset: 2px;
+}
+.tavern-open {
+  width: min(520px, calc(100vw - 24px));
+}
+.tavern-open-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.tavern-open-new button {
+  flex: 0 0 auto;
+}
+.tavern-open-new span {
+  word-break: keep-all;
+}
+.tavern-open ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tavern-open-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-open-row:not([aria-disabled="true"]):hover {
+  background: var(--bg-hover);
+}
+.tavern-open-row:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+/* 막힌 까닭은 읽혀야 하므로 줄 전체를 흐리게 하지 않는다 */
+.tavern-open-row[aria-disabled="true"] {
+  cursor: default;
+}
+.tavern-open-row[aria-disabled="true"] .tavern-open-title {
+  color: var(--fg-dim);
+}
+.tavern-open-title,
+.tavern-open-notes span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tavern-open-notes {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.tavern-open-notes time {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.tavern-open-why,
+.tavern-open-tab {
+  font-size: 12px;
+  word-break: keep-all;
+}
+.tavern-open-why {
+  color: var(--st-warn);
+}
+.tavern-open-tab {
+  color: var(--accent-bright);
+}
+.tavern-open-notice:not(:empty) {
+  padding: 8px 14px;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border);
+}
+.tavern-open .tavern-open-failed {
+  color: var(--st-fail);
+  overflow-wrap: anywhere;
+}
+.tavern-status {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  /* 오른쪽 아래의 세션 열기 단추를 덮지 않는다 */
+  max-width: calc(100% - 124px);
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: rgba(20, 15, 22, 0.86);
+  color: #f4ead8;
+  overflow-wrap: anywhere;
+}
+.tavern-status-failed {
+  border: 1px solid var(--st-fail);
+}
+.tavern-note {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--fg-dim);
 }

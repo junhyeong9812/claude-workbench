@@ -143,6 +143,8 @@ export interface ClaudeTermParams {
    * unrelated bare `claude` in the same directory would make the app refuse to
    * reopen its own session (audit B1). */
   adoptPending?: boolean;
+  /** 주점에서 고른 지난 세션 — 띄우기 직전 확인 요청(1회성). */
+  resumePast?: boolean;
   /** One-shot prompt injected once when this session first starts (review/dev
    * modes seed it with "이 커밋 리뷰하자" / "이 파일 검토해줘"). Cleared from the
    * persisted params after injection so a tab-switch remount won't re-send it. */
@@ -1216,12 +1218,13 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
         // 한 번만 백엔드가 스폰 직전 live 재검증을 한다. 앱이 이미 소유한
         // 세션에는 걸지 않는다: 우리 자신의 argv에 uuid가 실려 있어 스스로를
         // "사용 중"으로 막게 된다(B1).
-        const { cwd, adopt } = openArgs(props.params, project);
+        const { cwd, adopt, resumePast } = openArgs(props.params, project);
         const opened = await invoke<ClaudeOpened>("claude_open_or_attach", {
           project,
           uuid: openUuid,
           cwd,
           adopt,
+          resumePast,
           // 스폰 옵션(새 세션 팝오버·정리 세션·마지막 설정 상속). null이면
           // 백엔드가 `--model`/`--effort`를 아예 붙이지 않으므로, 옵션 없이
           // 열린 세션과 구 레이아웃에서 복원된 세션은 예전 그대로 뜬다.
@@ -1291,7 +1294,7 @@ export function ClaudeTermPanel(props: IDockviewPanelProps<ClaudeTermParams>) {
           // 세션의 시드는 순서를 다툴 상대가 없다).
           if (isRefine) setSeedPending(true);
         }
-        // 1회성 필드(seed 주입·adopt 재검증)는 지우고 나머지는 보존 —
+        // 1회성 필드(seed 주입·띄우기 직전의 확인)는 지우고 나머지는 보존 —
         // `spawnCwd`는 **남는다**(재시작 후에도 원 디렉토리에서 띄워야 한다).
         props.api.updateParameters(paramsAfterOpen(props.params, opened));
       } catch (e) {

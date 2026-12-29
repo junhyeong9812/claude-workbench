@@ -373,7 +373,7 @@ fn start_instant(proc_dir: &Path, boot: Option<u64>) -> Option<u64> {
 }
 
 /// `8-4-4-4-12` lowercase-or-uppercase hex — the shape of a Claude session id.
-fn is_uuid_shaped(s: &str) -> bool {
+pub(crate) fn is_uuid_shaped(s: &str) -> bool {
     let groups = [8usize, 4, 4, 4, 12];
     let mut parts = s.split('-');
     for want in groups {

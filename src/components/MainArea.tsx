@@ -28,6 +28,7 @@ import { DropTargetOverlay } from "./DropTargetOverlay";
 import { installTransferTarget } from "../state/panelTransferTarget";
 import { components, AppTab, type PanelKind } from "./panelRegistry";
 import { closeEphemeralPanels } from "../state/ephemeralPanels";
+import { checkedOnOpen } from "../state/savedTabs";
 import { flushAllMemos, openProjectMemo } from "../state/projectMemo";
 import { type SessionDragPayload } from "./sessionDropZone";
 import { useSessionDropZone } from "../hooks/useSessionDropZone";
@@ -181,7 +182,11 @@ export function MainArea({
     // crash — fall back to an empty layout.
     if (savedLayout != null) {
       try {
-        api.fromJSON(savedLayout as Parameters<DockviewApi["fromJSON"]>[0]);
+        // 주점에서 고른 세션의 탭이 여기 남아 있으면 되살아나자마자 스스로 열린다.
+        // 백엔드도 확인할 것을 기억하지만, 막힌 뒤 앱을 다시 켜면 이 표시만 남는다.
+        const req = useAppStore.getState().sessionResumeRequest[mySurfaceId];
+        const layout = req?.resumePast ? checkedOnOpen(savedLayout, req.uuid) : savedLayout;
+        api.fromJSON(layout as Parameters<DockviewApi["fromJSON"]>[0]);
       } catch (err) {
         console.error("dockview fromJSON failed; starting empty", err);
       }
@@ -328,6 +333,8 @@ export function MainArea({
       /** claudeterm 전용: 인수 직전 live 재검증 요청 (1회성 — 세션이 열리면
        * 패널이 스스로 지운다). */
       adoptPending?: boolean;
+      /** claudeterm 전용: 띄우기 직전 확인 요청 (주점의 지난 세션 — 1회성). */
+      resumePast?: boolean;
       /** claudeterm 전용 스폰 옵션 — 모델 별칭(`--model`)·추론 강도(`--effort`).
        * 빈 값/미지정은 키가 실리지 않고, 그러면 백엔드도 플래그를 붙이지 않는다
        * (`spawnOptionFields`). addPanel을 타는 5개 표면이 이 한 쌍으로 커버된다. */
@@ -385,6 +392,7 @@ export function MainArea({
         ...(opts?.cwd ? { cwd: opts.cwd } : {}),
         ...(opts?.spawnCwd ? { spawnCwd: opts.spawnCwd } : {}),
         ...(opts?.adoptPending ? { adoptPending: true } : {}),
+        ...(opts?.resumePast ? { resumePast: true } : {}),
         ...(opts?.model ? { model: opts.model } : {}),
         ...(opts?.effort ? { effort: opts.effort } : {}),
       },
@@ -753,7 +761,7 @@ export function MainArea({
    * (activeProject 전환 없음 — spec §2 resume 의미 보존). `position`은 드롭 존
    * 배치(중앙='within'=그 그룹 탭, 가장자리=그 방향 스플릿). */
   const openOrActivateSession = (
-    p: Omit<SessionDragPayload, "source">,
+    p: Omit<SessionDragPayload, "source"> & { resumePast?: boolean; spawnCwd?: string },
     position?: { referencePanel: string; direction: "right" | "left" | "above" | "below" | "within" },
   ) => {
     const api = apiRef.current;
@@ -777,11 +785,13 @@ export function MainArea({
       loadSessionId: p.uuid,
       project: p.project,
       ...(p.title ? { title: p.title } : {}),
+      resumePast: p.resumePast,
+      spawnCwd: p.spawnCwd,
       ...(position ? { position } : {}),
     });
   };
 
-  // 아카이브 "이어서" 소비 (spec task 04) — claudeOpenRequest와 같은 keep-until-
+  // 아카이브 "이어서"·주점의 지난 세션 소비 (spec task 04) — claudeOpenRequest와 같은 keep-until-
   // consumable 계약: dev 레이어가 앞이면 요청을 남겨 두고(유실≠소비), 통합 복귀
   // 시 소비한다. 프로젝트 게이트는 없다(세션의 원 project를 pin해서 연다).
   const sessionResumeRequest = useAppStore((s) => s.sessionResumeRequest);
@@ -792,9 +802,9 @@ export function MainArea({
     if (!req) return;
     const api = apiRef.current;
     if (!api) return; // dock not ready — keep the request; apiReady re-runs
-    const { uuid, project, title } = req;
+    const { uuid, project, title, resumePast, spawnCwd } = req;
     requestSessionResume(null, mySurfaceId); // consume only once we can actually act
-    openOrActivateSession({ uuid, project, title });
+    openOrActivateSession({ uuid, project, title, resumePast, spawnCwd });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionResumeRequest, apiReady, layerMode]);
 

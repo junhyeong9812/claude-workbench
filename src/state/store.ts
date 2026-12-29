@@ -60,7 +60,7 @@ function clearSecondarySlots(s: {
   codexOpenRequest: SurfaceSlots<{ project: string; model?: string; effort?: string }>;
   runRequest: SurfaceSlots<{ project: string; cmd: string; title: string }>;
   terminalOpenRequest: SurfaceSlots<{ cwd: string; title: string; nonce: number }>;
-  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; nonce: number }>;
+  sessionResumeRequest: AppState["sessionResumeRequest"];
 }) {
   return {
     editorOpenRequest: { ...s.editorOpenRequest, secondary: null },
@@ -73,6 +73,14 @@ function clearSecondarySlots(s: {
     terminalOpenRequest: { ...s.terminalOpenRequest, secondary: null },
     sessionResumeRequest: { ...s.sessionResumeRequest, secondary: null },
   };
+}
+
+type AppMode = "workspace" | "study" | "tavern";
+
+/** Persisted app mode. 없거나 모르는 값(다른 버전이 쓴 것)은 통합 화면으로 연다. */
+function loadAppMode(): AppMode {
+  const saved = localStorage.getItem("mode");
+  return saved === "study" || saved === "tavern" ? saved : "workspace";
 }
 
 /** Persisted study slice (folders + tabs + active + per-side mode). */
@@ -591,8 +599,10 @@ interface AppState {
   memoRequest: SurfaceCounters;
   /** 아카이브 "이어서" — resume a saved session in the main dock, pinned to its
    * own `project` (no activeProject switch; MainArea consumes without a project
-   * gate and clears with null). Already-open session → activate that panel. */
-  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; nonce: number }>;
+   * gate and clears with null). Already-open session → activate that panel.
+   * `resumePast`: 주점에서 고른 지난 세션 — 띄우기 직전에 한 번 더 확인한다.
+   * `spawnCwd`: `project`와 다른, 그 세션을 시작한 폴더. */
+  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; resumePast?: boolean; spawnCwd?: string; nonce: number }>;
   /** 우측 분할 surface에 열린 프로젝트 경로 (null=닫힘). 수동적 dock —
    * 전역 요청 버스는 주(좌) surface만 소비한다. surfaceTree의 secondary 파생
    * 미러(소비처 호환). 닫힌 프로젝트 정리는 store(closeProject·init)가 정본. */
@@ -611,8 +621,9 @@ interface AppState {
   theme: "dark" | "light";
   /** Code font size in px (terminals + editor/viewer), persisted. */
   fontSize: number;
-  /** Workspace view mode: normal workspace or the two-folder study view. Persisted. */
-  mode: "workspace" | "study";
+  /** App-wide view mode: normal workspace, the two-folder study view, or the
+   * session tavern. Persisted. */
+  mode: AppMode;
   /** Per-project workspace flavor (개발↔통합 토글). "dev": opening a tree file
    * shows the editable editor tab with the project's dev Claude session pinned
    * beside it (확인 loop layout). Absent key = "integrated". Persisted. */
@@ -813,9 +824,9 @@ interface AppState {
   requestDetachPanel: () => void;
   /** Ask MainArea to open the active project's memo panel (툴바·피커). */
   requestMemo: (surfaceId?: SurfaceId) => void;
-  /** Ask MainArea to resume a saved session (아카이브 "이어서"); null clears. */
+  /** Ask MainArea to resume a saved session (아카이브 "이어서"·주점); null clears. */
   requestSessionResume: (
-    req: { uuid: string; project: string; title: string } | null,
+    req: { uuid: string; project: string; title: string; resumePast?: boolean; spawnCwd?: string } | null,
     surfaceId?: SurfaceId,
   ) => void;
   /** Switch the color theme. */
@@ -824,8 +835,8 @@ interface AppState {
   setFontSize: (n: number) => void;
   /** Set (or clear with null) the custom terminal color overrides. */
   setTermColors: (c: Partial<ITheme> | null) => void;
-  /** Switch the workspace view mode (workspace / study). */
-  setMode: (mode: "workspace" | "study") => void;
+  /** Switch the app-wide view mode (workspace / study / tavern). */
+  setMode: (mode: AppMode) => void;
   /** Toggle a project's 개발↔통합 flavor and persist. */
   setProjectMode: (project: string, mode: "integrated" | "dev") => void;
   /** Get (minting + persisting on first use) the project's stable dev session uuid. */
@@ -967,7 +978,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   theme: (localStorage.getItem("theme") as "dark" | "light") || "dark",
   fontSize: clampFontSize(Number(localStorage.getItem("fontSize")) || 13),
   termColors: loadTermColors(),
-  mode: localStorage.getItem("mode") === "study" ? "study" : "workspace",
+  mode: loadAppMode(),
   projectModes: loadProjectModes(),
   devUuids: loadStringMap("devUuids"),
   studyFolders: STUDY0.folders,
