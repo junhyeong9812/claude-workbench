@@ -612,7 +612,7 @@ fn main_tree_from_git(root: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::process::Command;
@@ -623,7 +623,7 @@ mod tests {
 
     /// Canonical, because git reports canonical paths and macOS's temp dir is a
     /// symlink.
-    fn temp(tag: &str) -> PathBuf {
+    pub(crate) fn temp(tag: &str) -> PathBuf {
         static N: AtomicU64 = AtomicU64::new(0);
         let d = std::env::temp_dir().join(format!(
             "mt-registry-{}-{}-{tag}",
@@ -637,7 +637,7 @@ mod tests {
     }
 
     /// Write `<pid>.json` the way the CLI does, started in `<base>/started-here`.
-    fn session_file(base: &Path, pid: u32, id: &str, bridge: Option<&str>) {
+    pub(crate) fn session_file(base: &Path, pid: u32, id: &str, bridge: Option<&str>) {
         let mut v = serde_json::json!({
             "pid": pid,
             "sessionId": id,
@@ -658,7 +658,7 @@ mod tests {
 
     /// The record of tool call `call` having ended, in the CLI's shape: `is_error`
     /// is there only when it failed or was rejected.
-    fn result(call: &str, failed: bool) -> String {
+    pub(crate) fn result(call: &str, failed: bool) -> String {
         let mut block = serde_json::json!({ "type": "tool_result", "tool_use_id": call, "content": "ok" });
         if failed {
             block["is_error"] = true.into();
@@ -747,7 +747,7 @@ mod tests {
         std::fs::write(path, v.to_string()).unwrap();
     }
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub(crate) fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
             .args(args)
@@ -757,7 +757,7 @@ mod tests {
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
-    fn repo(dir: &Path) {
+    pub(crate) fn repo(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
         git(dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.rs"), "x").unwrap();
@@ -1056,7 +1056,7 @@ mod tests {
     }
 
     /// 08:`minute` UTC. [`session_file`]'s process started at 08:45:11.
-    fn at_eight(minute: u64) -> SystemTime {
+    pub(crate) fn at_eight(minute: u64) -> SystemTime {
         UNIX_EPOCH + std::time::Duration::from_secs(1_798_444_800 + 60 * minute)
     }
 
