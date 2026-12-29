@@ -39,10 +39,15 @@ export const SLOT_SIZE: Record<Slot, { w: number; h: number }> = {
 };
 
 /** 이름표를 누른 프로젝트의 겉모습을 고르는 창. 고르면 바로 저장되고 주점에 나타난다. */
-export function LookDialog({ plate, onClose }: { plate: Plate; onClose: () => void }) {
-  const { projects, shared, cloak, from } = plate;
+export function LookDialog({ plate, projects = plate.projects, onClose }: {
+  plate: Plate;
+  /** 지금 그 자리에 있는 프로젝트들. 누른 뒤에 모두 떠났으면 비어 있다. */
+  projects?: Plate["projects"];
+  onClose: () => void;
+}) {
+  const { shared, cloak, from } = plate;
   const id = useId();
-  const [picked, setPicked] = useState(projects[0]);
+  const [picked, setPicked] = useState(plate.projects[0]);
   const { repo } = picked;
   const [slot, setSlot] = useState<Slot>("job");
   const look = useSyncExternalStore(watchLooks, () => lookOf(repo));
@@ -193,7 +198,8 @@ function PetChoices({ role, look, cloak, onChoose }: { role: Role; look: Look; c
   return (
     <>
       <div className="tavern-look-find">
-        <input className="search-input" type="search" placeholder="동물 이름" aria-label="동물 이름으로 찾기" value={text} onChange={(e) => setText(e.target.value)} />
+        {/* type="search"면 맥의 웹뷰가 Esc를 칸을 비우는 데 써서 창이 닫히지 않는다 */}
+        <input className="search-input" type="text" placeholder="동물 이름" aria-label="동물 이름으로 찾기" value={text} onChange={(e) => setText(e.target.value)} />
         <span role="status">{count ? `${count}마리` : "없음"}</span>
       </div>
       <div className="tavern-look-groups" role="group" aria-label="묶음으로 가기">

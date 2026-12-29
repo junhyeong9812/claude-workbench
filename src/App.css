@@ -6425,10 +6425,14 @@ button.tavern-plate {
 .tavern-dialog-subject {
   flex: 1;
   min-width: 0;
+  color: var(--fg-dim);
+}
+/* 이름만 자른다 — 바깥에서 자르면 선택칸의 초점 테두리까지 잘린다 */
+.tavern-dialog-subject span {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--fg-dim);
 }
 .tavern-dialog-subject select {
   width: 100%;

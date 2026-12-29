@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SPECIES } from "./cast/pet";
+import { pictureOfPet, WORK } from "./cast/stage";
 import { strokes } from "./hangul";
 import { findPets, LookDialog, SLOT_SIZE, slotFrames } from "./LookDialog";
 import { chooseLook, lookOf } from "./looks";
@@ -97,10 +98,12 @@ describe("겉모습 고르는 창", () => {
   });
 });
 
-it("역할의 칸에 어느 동물을 골라도 그림이 잘리지 않는다", () => {
+it("역할의 칸은 고른 동물을 그리고, 어느 동물을 골라도 그림이 잘리지 않는다", () => {
   for (const role of ROLES)
     for (const species of SPECIES) {
-      const runs = slotFrames(role, { [role]: species }, "red").flatMap((p) => p.runs);
+      const frames = slotFrames(role, { [role]: species }, "red");
+      expect(frames[0], `${role} ${species}`).toEqual(pictureOfPet({ species, cloak: "red", facing: "a+" }, { ...WORK[role], step: 0 }));
+      const runs = frames.flatMap((p) => p.runs);
       const size = (at: "x" | "y", by: "w" | "h") => Math.max(...runs.map((r) => r[at] + r[by])) - Math.min(...runs.map((r) => r[at]));
       expect(size("x", "w"), `${role} ${species}`).toBeLessThanOrEqual(SLOT_SIZE[role].w);
       expect(size("y", "h"), `${role} ${species}`).toBeLessThanOrEqual(SLOT_SIZE[role].h - 2);

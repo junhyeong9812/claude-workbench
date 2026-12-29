@@ -103,6 +103,60 @@ it("세션이 끝나 떠나는 모험가는 눌러도 열리지 않는다", asyn
   }
 });
 
+/** 테이블 넷과 카운터를 쓰는 여섯 프로젝트. 뒤의 둘이 카운터다. */
+const CROWD = ["하나", "둘", "셋", "넷", "다섯", "여섯"].map((name) => ({ ...session(name, "할 일"), cwd: `/work/${name}`, repo: `/work/${name}` }));
+const plates = () => [...document.querySelectorAll<HTMLElement>(".tavern-plate")];
+const options = () => [...document.querySelectorAll("dialog option")].map((o) => o.textContent);
+/** 조회의 시계를 가짜로 한 채 `sessions`로 화면을 다시 연다. */
+const reopen = async (sessions: RunningSession[]) => {
+  act(() => root.unmount());
+  invoke.mockResolvedValue(sessions);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<TavernView />));
+  await act(async () => void (await vi.advanceTimersByTimeAsync(4500)));
+  draw();
+};
+/** `sessions`만 남기고 나머지가 걸어 나갈 때까지 둔다. 이름표는 다음에 그릴 때 바뀐다. */
+const leaveOnly = async (sessions: RunningSession[]) => {
+  invoke.mockResolvedValue(sessions);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(4500)));
+  for (let i = 0; i < 6000; i++) cast.update(1 / 60);
+  await act(async () => void (await vi.advanceTimersByTimeAsync(2500)));
+};
+
+it("카운터의 창을 연 채 프로젝트가 떠나면 선택지에서도 빠진다", async () => {
+  vi.useFakeTimers();
+  try {
+    await reopen(CROWD);
+    act(() => plates()[4].click());
+    expect(options()).toEqual(["다섯", "여섯"]);
+    await leaveOnly(CROWD.slice(0, 5));
+    expect(options()).toEqual(["다섯"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("카운터가 막 빈 순간에 이름표를 눌러도 누른 프로젝트의 창이 열린다", async () => {
+  vi.useFakeTimers();
+  try {
+    await reopen(CROWD);
+    await leaveOnly(CROWD.slice(0, 4));
+    expect(plates()[4].hidden).toBe(false);
+    act(() => plates()[4].click());
+    expect(options()).toEqual(["다섯"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("창을 닫을 때 이름표가 하나도 없으면 초점이 주점에 있다", () => {
+  act(() => plates().find((p) => !p.hidden)!.click());
+  for (const plate of plates()) plate.hidden = true;
+  close();
+  expect(document.activeElement).toBe(document.querySelector(".tavern-view"));
+});
+
 it("그림을 누르지 않아도 세션 목록에서 수첩을 열 수 있고, 연 곳이 사라져도 초점을 잃지 않는다", async () => {
   const button = [...document.querySelectorAll<HTMLElement>(".tavern-list button")].find((b) => b.textContent!.includes("소담"))!;
   act(() => button.click());

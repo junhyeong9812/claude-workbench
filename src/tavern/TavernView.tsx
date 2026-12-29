@@ -175,7 +175,7 @@ export function TavernView() {
           from={ledger.from}
         />
       )}
-      {chosen && <LookDialog plate={chosen.shared ? { ...chosen, projects: counterProjects(guests) } : chosen} onClose={() => setChosen(null)} />}
+      {chosen && <LookDialog plate={chosen} projects={chosen.shared ? counterProjects(guests) : undefined} onClose={() => setChosen(null)} />}
     </div>
   );
 }
