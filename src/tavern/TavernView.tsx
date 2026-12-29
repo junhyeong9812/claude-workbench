@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { type RunningSession, watchRunningSessions } from "../state/runningSessions";
 import { errText } from "../utils/error";
 import { drawGuest, drawPet, drawThread } from "./cast/stage";
+import { type Cloak, TABLE_CLOAKS } from "./colors";
 import { createGuests } from "./guests";
 import type { SeatCount } from "./layout";
 import { LedgerDialog } from "./LedgerDialog";
 import { LookDialog } from "./LookDialog";
+import { OpenDialog } from "./OpenDialog";
 import { checkedBy, createPets } from "./pets";
-import { counterProjects, createTags, linesOf, type Plate } from "./tags";
+import { counterProjects, createTags, linesOf, type Plate, projectsIn } from "./tags";
 import { startTavern, type Tavern } from "./tavern";
 
 /** 화면을 떠났다 돌아와도 프로젝트의 테이블과 색이 그대로이도록 앱이 켜져 있는 동안 기억한다. */
@@ -28,6 +30,9 @@ export function TavernView() {
   const [chosen, setChosen] = useState<Plate | null>(null);
   /** 의뢰 수첩을 연 모험가. 그림을 눌렀으면 초점이 돌아갈 요소가 없다. */
   const [ledger, setLedger] = useState<{ owner: string; pressedX: number; from: HTMLElement | null } | null>(null);
+
+  /** 세션을 열려고 누른 의자나 단추. 테이블의 의자면 그 프로젝트가 `fixed`다. */
+  const [opening, setOpening] = useState<{ fixed?: string; cloak: Cloak; pressedX: number; from: HTMLElement | null } | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -60,8 +65,13 @@ export function TavernView() {
     const press = (e: MouseEvent) => {
       if (e.target !== canvas) return; // 이름표를 누른 것이다
       const box = host.getBoundingClientRect();
-      const g = openableAt({ x: e.clientX - box.left, y: e.clientY - box.top });
-      if (g) setLedger({ owner: g.id, pressedX: e.clientX, from: null });
+      const at = { x: e.clientX - box.left, y: e.clientY - box.top };
+      const g = openableAt(at);
+      if (g) return setLedger({ owner: g.id, pressedX: e.clientX, from: null });
+      const place = tags.chairAt(at);
+      if (place === undefined) return;
+      const fixed = guests.tables()[place]?.repo;
+      setOpening({ fixed, cloak: fixed === undefined ? "red" : TABLE_CLOAKS[place], pressedX: e.clientX, from: null });
     };
 
     /** 이번에 연 뒤로 한 번이라도 읽었다. 그전의 모습은 옛것이라 그리지 않는다. */
@@ -95,7 +105,7 @@ export function TavernView() {
           for (const g of guests.list()) drawGuest(batch, fx, g, time, calm.matches, checkedBy(g, troop));
           for (const p of troop) drawPet(batch, fx, p, time, calm.matches);
           for (const { g, p } of tags.follow(guests, pets, frame, mouse)) drawThread(batch, g, p, time, calm.matches);
-          canvas.style.cursor = mouse && openableAt(mouse) ? "pointer" : "";
+          canvas.style.cursor = mouse && (openableAt(mouse) || tags.chairAt(mouse) !== undefined) ? "pointer" : "";
         },
       });
     } catch (e) {
@@ -159,6 +169,15 @@ export function TavernView() {
           ))}
         </ul>
       )}
+      <button
+        tabIndex={0}
+        className="tavern-open-button"
+        aria-haspopup="dialog"
+        title="세션을 새로 열거나 지난 세션을 이어서 엽니다"
+        onClick={(e) => setOpening({ cloak: "red", pressedX: window.innerWidth, from: e.currentTarget })}
+      >
+        세션 열기
+      </button>
       {note && (
         <div className={`tavern-status${reading.state === "failed" ? " tavern-status-failed" : ""}`} role="status">
           {note}
@@ -175,6 +194,7 @@ export function TavernView() {
           from={ledger.from}
         />
       )}
+      {opening && <OpenDialog {...opening} places={projectsIn(guests)} onClose={() => setOpening(null)} />}
       {chosen && <LookDialog plate={chosen} projects={chosen.shared ? counterProjects(guests) : undefined} onClose={() => setChosen(null)} />}
     </div>
   );

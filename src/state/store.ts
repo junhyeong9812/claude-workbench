@@ -60,7 +60,7 @@ function clearSecondarySlots(s: {
   codexOpenRequest: SurfaceSlots<{ project: string; model?: string; effort?: string }>;
   runRequest: SurfaceSlots<{ project: string; cmd: string; title: string }>;
   terminalOpenRequest: SurfaceSlots<{ cwd: string; title: string; nonce: number }>;
-  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; nonce: number }>;
+  sessionResumeRequest: AppState["sessionResumeRequest"];
 }) {
   return {
     editorOpenRequest: { ...s.editorOpenRequest, secondary: null },
@@ -599,8 +599,9 @@ interface AppState {
   memoRequest: SurfaceCounters;
   /** 아카이브 "이어서" — resume a saved session in the main dock, pinned to its
    * own `project` (no activeProject switch; MainArea consumes without a project
-   * gate and clears with null). Already-open session → activate that panel. */
-  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; nonce: number }>;
+   * gate and clears with null). Already-open session → activate that panel.
+   * `resumePast`: 주점에서 고른 지난 세션 — 띄우기 직전에 한 번 더 확인한다. */
+  sessionResumeRequest: SurfaceSlots<{ uuid: string; project: string; title: string; resumePast?: boolean; nonce: number }>;
   /** 우측 분할 surface에 열린 프로젝트 경로 (null=닫힘). 수동적 dock —
    * 전역 요청 버스는 주(좌) surface만 소비한다. surfaceTree의 secondary 파생
    * 미러(소비처 호환). 닫힌 프로젝트 정리는 store(closeProject·init)가 정본. */
@@ -822,9 +823,9 @@ interface AppState {
   requestDetachPanel: () => void;
   /** Ask MainArea to open the active project's memo panel (툴바·피커). */
   requestMemo: (surfaceId?: SurfaceId) => void;
-  /** Ask MainArea to resume a saved session (아카이브 "이어서"); null clears. */
+  /** Ask MainArea to resume a saved session (아카이브 "이어서"·주점); null clears. */
   requestSessionResume: (
-    req: { uuid: string; project: string; title: string } | null,
+    req: { uuid: string; project: string; title: string; resumePast?: boolean } | null,
     surfaceId?: SurfaceId,
   ) => void;
   /** Switch the color theme. */

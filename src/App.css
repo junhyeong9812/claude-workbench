@@ -6755,11 +6755,123 @@ button.tavern-plate {
 .tavern-ledger-record ol:focus {
   outline: none;
 }
+/* 세션 열기 — 한 줄에 지난 세션 하나 */
+.tavern-open-button {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 5px 12px;
+  font: inherit;
+  font-weight: 600;
+  color: #ffffff;
+  background: rgba(20, 15, 22, 0.86);
+  border: 1px solid #ffd27a;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-open-button:hover {
+  background: rgba(74, 56, 78, 0.95);
+}
+.tavern-open-button:focus-visible {
+  outline: 2px solid #ffd27a;
+  outline-offset: 2px;
+}
+.tavern-open {
+  width: min(520px, calc(100vw - 24px));
+}
+.tavern-open-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.tavern-open-new button {
+  flex: 0 0 auto;
+}
+.tavern-open-new span {
+  word-break: keep-all;
+}
+.tavern-open ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tavern-open-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.tavern-open-row:hover {
+  background: var(--bg-hover);
+}
+.tavern-open-row:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+/* 막힌 까닭은 읽혀야 하므로 줄 전체를 흐리게 하지 않는다 */
+.tavern-open-row:disabled {
+  background: none;
+  cursor: default;
+}
+.tavern-open-row:disabled .tavern-open-title {
+  color: var(--fg-dim);
+}
+.tavern-open-title,
+.tavern-open-notes span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tavern-open-notes {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.tavern-open-notes time {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.tavern-open-why,
+.tavern-open-tab {
+  font-size: 12px;
+  word-break: keep-all;
+}
+.tavern-open-why {
+  color: var(--st-warn);
+}
+.tavern-open-tab {
+  color: var(--accent-bright);
+}
+.tavern-open-notice:not(:empty) {
+  padding: 8px 14px;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border);
+}
+.tavern-open .tavern-open-failed {
+  color: var(--st-fail);
+  overflow-wrap: anywhere;
+}
 .tavern-status {
   position: absolute;
   left: 12px;
   bottom: 12px;
-  max-width: calc(100% - 24px);
+  /* 오른쪽 아래의 세션 열기 단추를 덮지 않는다 */
+  max-width: calc(100% - 124px);
   padding: 5px 10px;
   border-radius: 6px;
   background: rgba(20, 15, 22, 0.86);

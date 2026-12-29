@@ -32,6 +32,13 @@ export type OpenStep =
   | { kind: "focus"; uuid: string; project: string }
   | { kind: "refuse"; reason: Refusal };
 
-export function openPast(_session: PastSession, _check: OpenCheck): OpenStep {
-  throw new Error("not implemented");
+export function openPast({ uuid, cwd, title }: PastSession, check: OpenCheck): OpenStep {
+  switch (check.kind) {
+    case "free":
+      return { kind: "resume", uuid, project: cwd, title, resumePast: true };
+    case "open_in_app":
+      return { kind: "focus", uuid, project: check.project };
+    case "blocked":
+      return { kind: "refuse", reason: check.reason };
+  }
 }

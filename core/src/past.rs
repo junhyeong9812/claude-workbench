@@ -1,13 +1,22 @@
 //! **Past sessions** — the Claude sessions of one project that can be continued, and
 //! the check that nothing else has the session open at the moment of opening it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
-use crate::live::LiveProbe;
+use crate::claude_cli::is_scratch_dir;
+use crate::external::same_dir;
+use crate::live::{is_uuid_shaped, BlockReason, LiveProbe};
+use crate::live_mac::ELSEWHERE;
+use crate::scan::{probe_cwd, probe_head, scan_transcripts, ScanOpts, Transcript, HEAD_BYTES, HEAD_RECORDS};
+use crate::session_registry::tables_of;
+
+/// Longest title in the list (characters).
+const TITLE_CHARS: usize = 60;
 
 /// Why a past session cannot be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -48,13 +57,116 @@ pub enum OpenCheck {
     Blocked { reason: Refusal },
 }
 
-/// The folders in which a `claude` can open each other's sessions, as one path: the
-/// main working tree of the repository `dir` is in, or `dir` itself outside one.
-pub fn scope(dir: &Path) -> PathBuf {
-    todo!()
+/// Why no new session can be started in a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoStart {
+    FolderGone,
+    /// It holds a repository without a working tree.
+    Bare,
 }
 
-/// The sessions whose table is `repo` ([`crate::session_registry::RegisteredSession::repo`]).
+/// `None` when a new session can be started in `dir`.
+pub fn no_start(dir: &str) -> Option<NoStart> {
+    if !Path::new(dir).is_dir() {
+        return Some(NoStart::FolderGone);
+    }
+    crate::git::is_inside_git_dir(dir).then_some(NoStart::Bare)
+}
+
+/// The folders in which a `claude` can open each other's sessions, as one path: the
+/// main working tree of the repository `dir` is in, or `dir` itself outside one. A
+/// repository that is not kept in its main working tree is named by its own folder.
+pub fn scope(dir: &Path) -> PathBuf {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let Some(root) = dir.ancestors().find(|d| d.join(".git").exists()) else { return dir };
+    // Read from the files: were git asked, a failure would put two worktrees apart.
+    let Some((_, common)) = crate::git::git_dirs(root) else { return root.to_path_buf() };
+    let common = common.canonicalize().unwrap_or(common);
+    match common.parent() {
+        Some(main) if common.ends_with(".git") => main.to_path_buf(),
+        _ => common,
+    }
+}
+
+/// What runs on this machine now, for [`list_past`] and [`check_past`].
+pub fn probe(sessions_dir: &Path, transcripts: &HashSet<PathBuf>) -> LiveProbe {
+    #[cfg(target_os = "macos")]
+    {
+        // Who has a file open is not asked: the CLI closes it after every write.
+        let _ = transcripts;
+        let scan = crate::live_mac::scan_from(crate::live_mac::processes(), sessions_dir, scope);
+        LiveProbe { scan, holders: HashSet::new() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = sessions_dir;
+        let mut probe = LiveProbe::gather(Path::new("/proc"), transcripts, std::process::id());
+        for p in probe.scan.procs.iter_mut().filter(|p| p.is_claude()) {
+            p.cwd = p.cwd.take().map(|dir| scope(&dir));
+        }
+        probe
+    }
+}
+
+/// Why the session of transcript `t`, started in `cwd`, cannot be opened.
+fn refusal(t: &Transcript, cwd: &str, probe: &LiveProbe) -> Option<Refusal> {
+    if !Path::new(cwd).is_dir() {
+        return Some(Refusal::FolderGone);
+    }
+    // Asked after the programs were read: it may have been written since.
+    let modified = || seconds(t.path.metadata().ok()?.modified().ok()?);
+    let path = real(&t.path);
+    Some(match probe.classify(&t.uuid, &path, &scope(Path::new(cwd)), modified).reason? {
+        BlockReason::ThisSession => {
+            let mut naming = probe.scan.procs.iter().filter(|p| p.session_ids().contains(&t.uuid.as_str())).peekable();
+            if naming.peek().is_some() && naming.all(|p| p.pid == ELSEWHERE) {
+                Refusal::Undecidable
+            } else {
+                Refusal::OpenElsewhere
+            }
+        }
+        BlockReason::Undecidable => Refusal::Undecidable,
+        BlockReason::WrittenSinceStart => Refusal::WrittenSinceStart,
+    })
+}
+
+fn seconds(at: std::time::SystemTime) -> Option<u64> {
+    Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Every session's transcript. A session copied to another folder has more than one.
+fn transcripts(projects_root: &Path) -> io::Result<impl Iterator<Item = Transcript>> {
+    let all = match scan_transcripts(projects_root, &ScanOpts { skip_tmp_slugs: true, modified_since: None }) {
+        Ok(all) => all,
+        // Absent until the CLI runs for the first time.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(all.into_iter().filter(|t| is_uuid_shaped(&t.uuid)))
+}
+
+/// `None` when it cannot be read, or says nothing of what was asked.
+fn readable<T>(t: &Transcript, read: io::Result<Option<T>>) -> Option<T> {
+    read.unwrap_or_else(|e| {
+        eprintln!("past: 기록을 읽지 못했습니다: {} ({e})", t.path.display());
+        None
+    })
+}
+
+/// The folder it was started in.
+fn cwd_of(t: &Transcript) -> Option<String> {
+    readable(t, probe_cwd(&t.path))
+}
+
+/// The sessions whose table is `repo` ([`crate::session_registry::RegisteredSession::repo`]),
+/// last written first. For a folder inside a repository, the ones of that repository.
+///
+/// Left out are the sessions this app runs for itself and the ones the user deleted.
 ///
 /// `probe` gets the transcripts to look for. The folders in its answer must have
 /// gone through [`scope`].
@@ -64,7 +176,46 @@ pub fn list_past(
     repo: &str,
     probe: impl FnOnce(&HashSet<PathBuf>) -> LiveProbe,
 ) -> io::Result<Vec<PastSession>> {
-    todo!()
+    let mut newest: HashMap<String, Transcript> = HashMap::new();
+    for t in transcripts(projects_root)? {
+        if newest.get(&t.uuid).is_none_or(|other| other.mtime < t.mtime) {
+            newest.insert(t.uuid.clone(), t);
+        }
+    }
+    let all: Vec<(Transcript, String)> = newest
+        .into_values()
+        .filter_map(|t| cwd_of(&t).map(|cwd| (t, cwd)))
+        .filter(|(_, cwd)| !is_scratch_dir(Path::new(cwd)))
+        .collect();
+    let places: Vec<(&Path, &str)> = all.iter().map(|(t, cwd)| (t.path.as_path(), cwd.as_str())).collect();
+    let (tables, table) = tables_of(projects_root, &places, &real(Path::new(repo)));
+
+    let mut found = Vec::new();
+    for ((t, cwd), at) in all.into_iter().zip(tables) {
+        if at != table && at != repo {
+            continue;
+        }
+        let Some(head) = readable(&t, probe_head(&t.path, HEAD_RECORDS, HEAD_BYTES).map(Some)) else { continue };
+        if head.is_extraction || crate::hidden::load(snapshot_base, &cwd).contains(&t.uuid) {
+            continue;
+        }
+        let title = crate::snapshot::read_name(snapshot_base, &cwd, &t.uuid).or_else(|| head.title(TITLE_CHARS));
+        found.push((t, cwd, title.unwrap_or_default()));
+    }
+
+    let probe = probe(&found.iter().map(|(t, ..)| real(&t.path)).collect());
+    let mut sessions: Vec<PastSession> = found
+        .into_iter()
+        .map(|(t, cwd, title)| PastSession {
+            blocked: refusal(&t, &cwd, &probe),
+            modified: seconds(t.mtime).unwrap_or(0),
+            uuid: t.uuid,
+            title,
+            cwd,
+        })
+        .collect();
+    sessions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.uuid.cmp(&b.uuid)));
+    Ok(sessions)
 }
 
 /// May session `uuid`, started in `cwd`, be opened now? Asked again right before it
@@ -78,7 +229,17 @@ pub fn check_past(
     open_in_app: Option<&str>,
     probe: impl FnOnce(&HashSet<PathBuf>) -> LiveProbe,
 ) -> OpenCheck {
-    todo!()
+    if let Some(project) = open_in_app {
+        return OpenCheck::OpenInApp { project: project.to_string() };
+    }
+    let blocked = |reason| OpenCheck::Blocked { reason };
+    let Ok(mut all) = transcripts(projects_root) else { return blocked(Refusal::Undecidable) };
+    let from_here = |t: &Transcript| t.uuid == uuid && cwd_of(t).is_some_and(|from| same_dir(&from, cwd));
+    let Some(t) = all.find(from_here) else {
+        return blocked(Refusal::NoTranscript);
+    };
+    let probe = probe(&HashSet::from([real(&t.path)]));
+    refusal(&t, cwd, &probe).map_or(OpenCheck::Free, blocked)
 }
 
 #[cfg(test)]
@@ -345,6 +506,129 @@ mod tests {
         for id in [A, B] {
             assert_eq!(blocked(&base, &here, id, None), Some(Refusal::Undecidable), "{id}");
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 이어서 열기는 전사가 있고, 시작한 폴더가 그대로 있고, 그 폴더에서 열 때만 된다
+    #[test]
+    fn a_session_is_continued_only_from_the_folder_it_was_started_in() {
+        let base = temp("past-where");
+        let (here, other, gone) = (base.join("started-here"), base.join("other"), base.join("gone"));
+        std::fs::create_dir_all(&other).unwrap();
+        session(&base, A, &here, None, 50);
+        session(&base, B, &gone, None, 50);
+        let refused = |reason| OpenCheck::Blocked { reason };
+
+        assert_eq!(check(&base, A, &here, Some(&[])), OpenCheck::Free);
+        assert_eq!(check(&base, A, &other, Some(&[])), refused(Refusal::NoTranscript), "another folder");
+        assert_eq!(check(&base, C, &here, Some(&[])), refused(Refusal::NoTranscript), "no transcript");
+        assert_eq!(blocked(&base, &gone, B, Some(&[])), Some(Refusal::FolderGone), "the folder is gone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 앱이 스스로 띄운 세션과 사용자가 지운 세션은 목록에 나오지 않고, 저장소 안의 폴더로 물어도 그 저장소의 목록이다
+    #[test]
+    fn the_list_leaves_out_what_is_not_the_users_to_continue() {
+        let base = temp("past-left-out");
+        let main = base.join("main");
+        repo(&main);
+        for id in [A, B, C, "agent-a1"] {
+            session(&base, id, &main, None, 50);
+        }
+        crate::hidden::hide(&base.join("app-data"), main.to_str().unwrap(), B, None).unwrap();
+        let slug = std::fs::read_dir(base.join("projects")).unwrap().next().unwrap().unwrap().path();
+        let extraction = serde_json::json!({
+            "type": "user", "cwd": main,
+            "message": { "role": "user", "content": format!("{} 할 일", crate::knowledge::EXTRACTION_MARKER) },
+        });
+        std::fs::write(slug.join(format!("{C}.jsonl")), format!("{extraction}\n")).unwrap();
+
+        let ids = |table: &Path| list(&base, table, Some(&[])).into_iter().map(|s| s.uuid).collect::<Vec<_>>();
+        assert_eq!(ids(&main), [A]);
+        std::fs::create_dir(main.join("src")).unwrap();
+        assert_eq!(ids(&main.join("src")), [A], "asked for a folder in it");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// bare 저장소의 worktree끼리도 서로의 세션을 막고, 서브모듈은 바깥 저장소와 다른 곳이다
+    #[test]
+    fn worktrees_share_a_scope_wherever_their_repository_is_kept() {
+        let base = temp("past-scope");
+        let (main, bare) = (base.join("main"), base.join("kept.git"));
+        repo(&main);
+        git(&main, &["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+        let (one, two) = (base.join("one"), base.join("two"));
+        for tree in [&one, &two] {
+            let branch = tree.file_name().unwrap().to_str().unwrap();
+            git(&bare, &["worktree", "add", "-q", "-b", branch, tree.to_str().unwrap()]);
+        }
+        assert_eq!(scope(&one), scope(&two.join("not/there/yet")));
+        assert_eq!(scope(&one), bare, "not the folder that holds other repositories too");
+
+        git(&main, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", bare.to_str().unwrap(), "sub"]);
+        assert_eq!(scope(&main.join("sub/..")), main);
+        assert_ne!(scope(&main.join("sub")), main);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 폴더가 없거나 코드가 없는 bare 저장소이면 새로 열 수 없다
+    #[test]
+    fn a_new_session_needs_a_folder_with_a_working_tree() {
+        let base = temp("past-new");
+        let (main, bare) = (base.join("main"), base.join("kept.git"));
+        repo(&main);
+        git(&main, &["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+        let why = |dir: &Path| no_start(dir.to_str().unwrap());
+        assert_eq!(why(&main), None);
+        assert_eq!(why(&base.join("started-here")), None, "in no repository");
+        assert_eq!(why(&bare), Some(NoStart::Bare));
+        assert_eq!(why(&base.join("gone")), Some(NoStart::FolderGone));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 다른 컴퓨터(컨테이너)의 것이라고 적힌 세션 파일은 그 세션만 알 수 없게 한다
+    #[test]
+    fn a_session_file_of_another_machine_blocks_only_its_session() {
+        let base = temp("past-container");
+        let here = base.join("started-here");
+        for id in [A, B] {
+            session(&base, id, &here, None, 50);
+        }
+        session_file(&base, 101, A, None);
+        let path = base.join("sessions/101.json");
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("darwin", "linux")).unwrap();
+
+        assert_eq!(blocked(&base, &here, A, Some(&[])), Some(Refusal::Undecidable));
+        assert_eq!(blocked(&base, &here, B, Some(&[])), None);
+        // Its number is not the one of a process here.
+        let running = [claude(101, &here, &[])];
+        assert_eq!(blocked(&base, &here, B, Some(&running)), Some(Refusal::Undecidable));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 세션 파일을 읽지 못한 Claude는 명령줄에 적힌 세션이 있어도 다른 세션으로 옮겨 갔을 수 있다
+    #[test]
+    fn a_claude_that_may_have_switched_blocks_the_other_sessions_of_its_folder() {
+        let base = temp("past-switched");
+        let here = base.join("started-here");
+        for id in [A, B] {
+            session(&base, id, &here, None, 50);
+        }
+        std::fs::write(base.join("sessions/101.json"), r#"{"pid":101,"sessionId":"bbbb"#).unwrap();
+        let running = [claude(101, &here, &["--resume", A])];
+        assert_eq!(blocked(&base, &here, A, Some(&running)), Some(Refusal::OpenElsewhere));
+        assert_eq!(blocked(&base, &here, B, Some(&running)), Some(Refusal::Undecidable));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 지워진 폴더에서 도는 Claude는 어느 저장소의 것인지 몰라 모두 막는다
+    #[test]
+    fn a_claude_in_a_removed_folder_blocks_every_session() {
+        let base = temp("past-removed");
+        let here = base.join("started-here");
+        session(&base, A, &here, None, 50);
+        let running = [claude(101, &base.join("removed-worktree"), &[])];
+        assert_eq!(blocked(&base, &here, A, Some(&running)), Some(Refusal::Undecidable));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

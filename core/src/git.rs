@@ -31,8 +31,9 @@ pub use rewrite::{
     ResetResult, RewordResult,
 };
 pub use status::{status, FileChange, GitStatus};
+pub(crate) use worktree::git_dirs;
 pub use worktree::{
-    create_tag, delete_tag, git_roots, stash_list, stash_pop, stash_save, tags, worktree_add,
+    create_tag, delete_tag, git_roots, is_inside_git_dir, stash_list, stash_pop, stash_save, tags, worktree_add,
     worktree_remove, worktree_root, worktrees, GitRoot, Worktree,
 };
 

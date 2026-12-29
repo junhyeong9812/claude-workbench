@@ -5,7 +5,7 @@ import type { RunningSession, Subagent } from "../state/runningSessions";
 import { type Guest, type Guests, markOf } from "./guests";
 import type { Pet, Pets } from "./pets";
 import { ROLE_NAMES, roleOf } from "./roles";
-import { STOOLS, TABLES, toScreen, VIEW } from "./layout";
+import { type Seat, STOOLS, TABLES, tableSet, toScreen, VIEW } from "./layout";
 import type { Frame } from "./tavern";
 
 /** 카운터까지 다섯 자리의 이름표(위쪽 가운데의 장면 px). `up`이면 아래쪽 가운데이고, 줄이 늘면 위로 자란다. */
@@ -30,6 +30,12 @@ const TOPS: Box[] = TABLES.map((t) => {
   const { x, y } = toScreen(t.a, t.b);
   return { x: x - 20, y: y - 24, w: 40, h: 22 };
 });
+
+/** 의자가 차지하는 자리: 바닥에서 등받이 끝까지. 카운터의 의자는 등받이가 없다. */
+const chairBox = ({ a, b, h }: Seat, back: number): Box => {
+  const { x, y } = toScreen(a, b);
+  return { x: x - 9, y: y - h - back, w: 18, h: h + back + 4 };
+};
 
 export const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 
@@ -130,6 +136,10 @@ export type Plate = { projects: Project[]; shared: boolean; cloak: Cloak; from: 
 /** 주점에 있는 프로젝트마다의 이름. */
 const namesIn = (guests: Guests) =>
   repoNames([...guests.tables().flatMap((t) => (t ? [t.repo] : [])), ...guests.counter().repos, ...guests.list().map((g) => g.session.repo)]);
+/** 주점에 있는 프로젝트들. 카운터의 것이 먼저다. */
+export const projectsIn = (guests: Guests): string[] => [
+  ...new Set([...guests.counter().repos, ...guests.tables().flatMap((t) => (t ? [t.repo] : [])), ...guests.sessions().map((s) => s.repo)]),
+];
 /** 지금 카운터를 함께 쓰는 프로젝트들. */
 export function counterProjects(guests: Guests): Project[] {
   const called = namesIn(guests);
@@ -166,16 +176,26 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
   let shown: Shown[] = [];
   /** 마지막 프레임의 테이블과 카운터 이름표의 자리. */
   let pressable: Box[] = [];
+  /** 마지막 프레임의 의자. `place`는 테이블의 차례이고, 카운터면 `TABLES.length`다. */
+  let chairs: { place: number; box: Box }[] = [];
+  /** 떠나는 펫의 자리. 이름도 설명도 없지만 그 밑의 의자를 가린다. */
+  let leaving: Box[] = [];
+  const isIn = ({ x, y }: { x: number; y: number }, b: Box, edge = 0) => x > b.x - edge && x < b.x + b.w + edge && y > b.y - edge && y < b.y + b.h + edge;
+  const isPlate = (at: { x: number; y: number }) => pressable.some((b) => isIn(at, b, PLATE_EDGE));
   /** 그 자리에 있는 이. 겹쳐 있으면 더 앞(아래)에 선 이. 이름표를 누를 자리에서는 밑에 누가 있어도 없는 것으로 친다. */
-  const whoIsAt = ({ x, y }: { x: number; y: number }) => {
-    const isIn = (b: Box, edge = 0) => x > b.x - edge && x < b.x + b.w + edge && y > b.y - edge && y < b.y + b.h + edge;
-    if (pressable.some((b) => isIn(b, PLATE_EDGE))) return null;
-    return shown.filter((s) => isIn(s.box)).reduce<Shown | null>((p, q) => (p && p.box.y + p.box.h > q.box.y + q.box.h ? p : q), null);
+  const whoIsAt = (at: { x: number; y: number }) => {
+    if (isPlate(at)) return null;
+    return shown.filter((s) => isIn(at, s.box)).reduce<Shown | null>((p, q) => (p && p.box.y + p.box.h > q.box.y + q.box.h ? p : q), null);
   };
 
   return {
     /** `layer` 안의 자리(CSS px)에 있는 모험가. 이름표나 펫이 그 앞에 있으면 없다. */
     guestAt: (at: { x: number; y: number }): Guest | undefined => whoIsAt(at)?.g,
+    /** 그 자리에 있는 빈 의자의 테이블(카운터면 `TABLES.length`). 이름표나, 떠나는 이라도 누가 그 앞에 있으면 없다. */
+    chairAt(at: { x: number; y: number }): number | undefined {
+      if (isPlate(at) || whoIsAt(at) || leaving.some((b) => isIn(at, b))) return undefined;
+      return chairs.find((c) => isIn(at, c.box))?.place;
+    },
     /**
      * `mouse`는 `layer` 안의 자리(CSS px). 밖이면 null.
      * 마우스를 올린 이와 이을 짝을 돌려준다: 주인이면 그의 펫 모두, 펫이면 그 주인.
@@ -211,6 +231,10 @@ export function createTags(layer: HTMLElement, press: (plate: Plate) => void) {
       shown = [...list.map((g): Shown => ({ id: g.id, g, box: boxOf(g) })), ...troop.map((p): Shown => ({ id: p.id, p, box: petBoxOf(p) }))]
         .filter(({ box: b }) => b.x + b.w / 2 > 0 && b.x + b.w / 2 < VIEW.w && b.y + b.h * 0.7 < VIEW.h)
         .map((s) => ({ ...s, box: css(s.box) }));
+      leaving = pets.list().filter((p) => !troop.includes(p)).map((p) => css(petBoxOf(p)));
+      chairs = [...tables.map((t, i) => tableSet(TABLES[i], t?.seats ?? 4).seats), STOOLS].flatMap((seats, place) =>
+        seats.map((s) => ({ place, box: css(chairBox(s, place < TABLES.length ? 13 : 1)) })),
+      );
       const over = mouse && whoIsAt(mouse);
       const tops = TOPS.map(css);
       const others = (id: string) => shown.filter((o) => o.id !== id).map((o) => o.box);

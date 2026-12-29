@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RunningSession } from "../state/runningSessions";
 import { boxOf } from "./cast/stage";
 import { createGuests } from "./guests";
+import { TABLES, tableSet, toScreen } from "./layout";
 import type { Cast } from "./tavern";
 import { TavernView } from "./TavernView";
 
@@ -101,6 +102,37 @@ it("세션이 끝나 떠나는 모험가는 눌러도 열리지 않는다", asyn
   } finally {
     vi.useRealTimers();
   }
+});
+
+/** 테이블의 의자 가운데 아무도 앉지 않은 것의 자리. */
+const emptyChairs = (table: number) => {
+  const guests = createGuests();
+  guests.catchUp(SESSIONS);
+  const taken = guests.list().map((g) => g.at);
+  return tableSet(TABLES[table], 4).seats.filter((s) => !taken.some((t) => t.a === s.a && t.b === s.b)).map(({ a, b, h }) => toScreen(a, b, h));
+};
+/** 지난 세션이 없는 PC. */
+const noPast = () => invoke.mockImplementation(async (name: string) => (name === "claude_past_sessions" ? { sessions: [], no_start: null } : SESSIONS));
+
+it("빈 의자를 누르면 그 테이블의 프로젝트에서 세션을 여는 창이 열리고, 테이블이 비었으면 창에서 고른다", async () => {
+  noPast();
+  const canvas = document.querySelector("canvas")!;
+  const [mine, nobodys] = [emptyChairs(0), emptyChairs(1)];
+  expect([mine.length, nobodys.length]).toEqual([2, 4]);
+  for (const chair of mine) {
+    await act(async () => press(canvas, chair));
+    expect([ledger()?.includes("세션 열기"), ledger()?.includes("shop"), options()]).toEqual([true, true, []]);
+    close();
+  }
+  await act(async () => press(canvas, nobodys[0]));
+  expect(options()).toEqual(["shop"]);
+});
+
+it("세션 열기 단추로도 같은 창이 열린다", async () => {
+  noPast();
+  await act(async () => document.querySelector<HTMLElement>(".tavern-open-button")!.click());
+  expect([...document.querySelectorAll("dialog h2")].map((h) => h.textContent)).toEqual(["세션 열기"]);
+  expect(options()).toEqual(["shop"]);
 });
 
 /** 테이블 넷과 카운터를 쓰는 여섯 프로젝트. 뒤의 둘이 카운터다. */

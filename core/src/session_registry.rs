@@ -78,11 +78,14 @@ pub enum SubagentState {
 /// The fields we use of `<pid>.json`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionFile {
-    pid: u32,
-    session_id: String,
+pub(crate) struct SessionFile {
+    pub(crate) pid: u32,
+    pub(crate) session_id: String,
     cwd: String,
-    proc_start: Option<String>,
+    pub(crate) proc_start: Option<String>,
+    /// The kind of machine `pid` is a process of (`darwin`). Another one means a
+    /// container that shares the folder.
+    pub(crate) pid_domain: Option<String>,
     name: Option<String>,
     status: Option<String>,
     bridge_session_id: Option<String>,
@@ -166,14 +169,7 @@ pub fn list_sessions(
     }
 
     let mut remembered = REMEMBERED.lock().unwrap_or_else(|e| e.into_inner());
-    let Remembered { transcripts, metas, main_trees } = std::mem::take(&mut *remembered);
-    let mut reader = Reader {
-        before: transcripts,
-        now: Transcripts::new(),
-        metas_before: metas,
-        metas: Metas::new(),
-        repos: Repos { main_trees, ..Repos::default() },
-    };
+    let mut reader = remembered.reader();
     let sessions = running
         .into_iter()
         .map(|s| {
@@ -200,12 +196,46 @@ pub fn list_sessions(
             }
         })
         .collect();
-    let (mut transcripts, mut metas) = (reader.now, reader.metas);
-    // What was read under another root is not this call's to forget.
-    transcripts.extend(reader.before.into_iter().filter(|(path, _)| !path.starts_with(projects_root)));
-    metas.extend(reader.metas_before.into_iter().filter(|(path, _)| !path.starts_with(projects_root)));
-    *remembered = Remembered { transcripts, metas, main_trees: reader.repos.main_trees };
+    remembered.keep(reader, projects_root);
     Ok(sessions)
+}
+
+/// The tables ([`RegisteredSession::repo`]) of `sessions`, running or not, each given
+/// as its transcript and the directory it was started in — and the table of a session
+/// started in `dir` that has edited nothing.
+///
+/// What it reads is remembered apart from [`list_sessions`], which would forget every
+/// session that is not running, and must not wait for a history to be read.
+pub(crate) fn tables_of(
+    projects_root: &Path,
+    sessions: &[(&Path, &str)],
+    dir: &Path,
+) -> (Vec<String>, String) {
+    static READ: LazyLock<Mutex<Remembered>> = LazyLock::new(Mutex::default);
+    let shared = || REMEMBERED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut remembered = READ.lock().unwrap_or_else(|e| e.into_inner());
+    // A worktree that is gone by now may have been seen by the other.
+    remembered.main_trees.extend(shared().main_trees.clone());
+    let mut reader = remembered.reader();
+    let tables = sessions
+        .iter()
+        .map(|(transcript, cwd)| {
+            let dir = Path::new(cwd);
+            let mut work = reader.work(transcript, false, dir);
+            match agents_of(transcript) {
+                Ok(agents) => reader.later_edit(&mut work, agents, dir),
+                Err(e) => eprintln!(
+                    "session_registry: 서브에이전트 기록을 찾지 못했습니다: {} ({e})",
+                    transcript.display()
+                ),
+            }
+            work.edit.map(|e| e.repo).or_else(|| reader.repos.main_tree(dir)).unwrap_or_else(|| cwd.to_string())
+        })
+        .collect();
+    let table = reader.repos.main_tree(dir).unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    remembered.keep(reader, projects_root);
+    shared().main_trees.extend(remembered.main_trees.clone());
+    (tables, table)
 }
 
 /// Transcript → its size and mtime when it was read, and what was found in it.
@@ -236,9 +266,30 @@ struct Remembered {
     main_trees: HashMap<PathBuf, String>,
 }
 
+impl Remembered {
+    fn reader(&mut self) -> Reader {
+        let Remembered { transcripts, metas, main_trees } = std::mem::take(self);
+        Reader {
+            before: transcripts,
+            now: Transcripts::new(),
+            metas_before: metas,
+            metas: Metas::new(),
+            repos: Repos { main_trees, ..Repos::default() },
+        }
+    }
+
+    fn keep(&mut self, reader: Reader, projects_root: &Path) {
+        let (mut transcripts, mut metas) = (reader.now, reader.metas);
+        // What was read under another root is not this call's to forget.
+        transcripts.extend(reader.before.into_iter().filter(|(path, _)| !path.starts_with(projects_root)));
+        metas.extend(reader.metas_before.into_iter().filter(|(path, _)| !path.starts_with(projects_root)));
+        *self = Remembered { transcripts, metas, main_trees: reader.repos.main_trees };
+    }
+}
+
 static REMEMBERED: LazyLock<Mutex<Remembered>> = LazyLock::new(Mutex::default);
 
-/// The state of one [`list_sessions`] call.
+/// The state of one [`list_sessions`] or [`tables_of`] call.
 struct Reader {
     before: Transcripts,
     now: Transcripts,
@@ -291,16 +342,13 @@ fn read_records(
     let cwd = Path::new(&s.cwd);
     let mut work = reader.work(&main, true, cwd);
 
-    let agents = match agent_transcripts(&main.with_extension("").join("subagents")) {
+    let agents = match agents_of(&main) {
         Ok(agents) => agents,
         Err(e) => {
             eprintln!("session_registry: 서브에이전트 기록을 찾지 못했습니다: {} ({e})", s.session_id);
             return (work, Err(e));
         }
     };
-    let mut agents: Vec<(i64, String, PathBuf)> =
-        agents.into_iter().filter_map(|(id, path)| Some((modified_ms(&path)?, id, path))).collect();
-    agents.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
     let started = s.proc_start.as_deref().and_then(proc_start_ms);
     let subagents = agents
         .iter()
@@ -324,22 +372,25 @@ fn read_records(
             })
         })
         .collect();
-    for (modified, _, path) in agents {
-        let last = work.edit.as_ref().map(|e| e.at_ms);
-        // Nothing in this file, or in the older ones after it, can be later.
-        if last.is_some_and(|at| modified < at) {
-            break;
-        }
-        let edit = reader.work(&path, false, cwd).edit;
-        if edit.as_ref().map(|e| e.at_ms) > last {
-            work.edit = edit;
-        }
-    }
+    reader.later_edit(&mut work, agents, cwd);
     (work, Ok(subagents))
 }
 
+/// A subagent: when its transcript was last written, its id, and the transcript.
+type Agent = (i64, String, PathBuf);
+
+/// The subagents of the session whose transcript is `main`, last written first.
+fn agents_of(main: &Path) -> io::Result<Vec<Agent>> {
+    let mut agents: Vec<Agent> = agent_transcripts(&main.with_extension("").join("subagents"))?
+        .into_iter()
+        .filter_map(|(id, path)| Some((modified_ms(&path)?, id, path)))
+        .collect();
+    agents.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+    Ok(agents)
+}
+
 /// The session file's `procStart` (`Mon Dec 28 08:45:11 2026`, UTC).
-fn proc_start_ms(start: &str) -> Option<i64> {
+pub(crate) fn proc_start_ms(start: &str) -> Option<i64> {
     const MONTHS: [&str; 12] =
         ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let [_, month, day, time, year] = start.split_whitespace().collect::<Vec<_>>()[..] else {
@@ -386,6 +437,21 @@ impl Reader {
         };
         self.metas.insert(path.to_path_buf(), (len, at, meta.clone()));
         Some(meta)
+    }
+
+    /// Put the last edit by any of `agents` in `work`, if it is later than the one there.
+    fn later_edit(&mut self, work: &mut Work, agents: Vec<Agent>, cwd: &Path) {
+        for (modified, _, path) in agents {
+            let last = work.edit.as_ref().map(|e| e.at_ms);
+            // Nothing in this file, or in the older ones after it, can be later.
+            if last.is_some_and(|at| modified < at) {
+                break;
+            }
+            let edit = self.work(&path, false, cwd).edit;
+            if edit.as_ref().map(|e| e.at_ms) > last {
+                work.edit = edit;
+            }
+        }
     }
 
     /// The last edit in the transcript at `path` — and its last prompt, if

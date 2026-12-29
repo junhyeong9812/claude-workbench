@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -85,6 +85,28 @@ fn parse_worktrees(out: &str) -> Vec<Worktree> {
     }
     flush(&mut res, &path, &head, &branch);
     res
+}
+
+/// `root`(`.git`이 있는 폴더)의 gitdir과, 같은 저장소의 worktree가 모두 함께 쓰는
+/// commondir — git을 띄우지 않고 파일로 읽는다. 읽지 못하면 `None`.
+pub(crate) fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dotgit = root.join(".git");
+    let gitdir = if std::fs::symlink_metadata(&dotgit).ok()?.is_dir() {
+        dotgit
+    } else {
+        let text = std::fs::read_to_string(&dotgit).ok()?;
+        root.join(text.trim().strip_prefix("gitdir:")?.trim())
+    };
+    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(c) => gitdir.join(c.trim()),
+        Err(_) => gitdir.clone(),
+    };
+    Some((gitdir, common))
+}
+
+/// `dir`가 저장소의 git 폴더 안이다 — bare 저장소에는 이 폴더뿐이고 코드가 없다.
+pub fn is_inside_git_dir(dir: &str) -> bool {
+    run_git(dir, &["rev-parse", "--is-inside-git-dir"]).is_ok_and(|s| s == "true")
 }
 
 pub fn worktrees(cwd: &str) -> Result<Vec<Worktree>, String> {
@@ -204,20 +226,7 @@ fn branch_of_root(path: &str) -> String {
 /// `ref: refs/heads/<b>` → `<b>`, 커밋 해시 → `(detached)`. 그 외/실패 = None
 /// (호출부 spawn 폴백).
 fn read_head_branch(root: &Path) -> Option<String> {
-    let dotgit = root.join(".git");
-    let md = std::fs::symlink_metadata(&dotgit).ok()?;
-    let gitdir: std::path::PathBuf = if md.is_dir() {
-        dotgit
-    } else {
-        let text = std::fs::read_to_string(&dotgit).ok()?;
-        let rest = text.trim().strip_prefix("gitdir:")?.trim();
-        let p = Path::new(rest);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            root.join(p)
-        }
-    };
+    let (gitdir, common) = git_dirs(root)?;
     let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
     let head = head.trim();
     if let Some(r) = head.strip_prefix("ref: ") {
@@ -226,17 +235,6 @@ fn read_head_branch(root: &Path) -> Option<String> {
         // exit 128 → 빈 라벨이었다(리뷰 실측). loose ref 파일 또는 packed-refs
         // 에 실재할 때만 브랜치로 인정, 아니면 None → spawn 폴백(→ "" 보존).
         // 워크트리 gitdir는 refs가 commondir에 있다.
-        let common = match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(c) => {
-                let p = Path::new(c.trim());
-                if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    gitdir.join(p)
-                }
-            }
-            Err(_) => gitdir.clone(),
-        };
         let loose = common.join("refs/heads").join(branch);
         let packed = || {
             std::fs::read_to_string(common.join("packed-refs"))

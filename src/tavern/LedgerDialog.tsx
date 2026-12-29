@@ -189,7 +189,7 @@ function findJobs(jobs: Subagent[], text: string): Subagent[] {
 }
 
 /** 마지막으로 움직인 시각. 오늘이면 시각만 적는다. */
-function When({ at }: { at: number }) {
+export function When({ at }: { at: number }) {
   const [then, today] = [new Date(at), new Date()];
   const day: Intl.DateTimeFormatOptions = then.toDateString() === today.toDateString() ? {} : { month: "long", day: "numeric" };
   if (then.getFullYear() !== today.getFullYear()) day.year = "numeric";

@@ -198,6 +198,78 @@ pub async fn claude_running_sessions(
     .map_err(|_| AppError::new("Running session lookup task failed"))?
 }
 
+/// One row of [`PastListing`].
+#[derive(Serialize)]
+pub struct PastRow {
+    #[serde(flatten)]
+    session: core_lib::past::PastSession,
+    /// The project of the tab this app has it open in: go there instead.
+    open_in_app: Option<String>,
+}
+
+/// What can be opened at one table of the tavern.
+#[derive(Serialize)]
+pub struct PastListing {
+    sessions: Vec<PastRow>,
+    /// Why no new session can be started in the folder; `null` when one can.
+    no_start: Option<core_lib::past::NoStart>,
+}
+
+/// Where the sessions' transcripts are, and where the CLI says which it has open.
+pub(super) fn claude_dirs() -> Result<(std::path::PathBuf, std::path::PathBuf), AppError> {
+    let projects = core_lib::jsonl::claude_projects_root()
+        .ok_or_else(|| AppError::new("Claude 전사 디렉토리를 찾을 수 없습니다."))?;
+    let sessions = projects.with_file_name("sessions");
+    Ok((projects, sessions))
+}
+
+/// The past sessions of the project whose folder is `repo` (`core::past`). Runs off
+/// the UI thread — the first call reads every transcript back to its last edit.
+#[tauri::command]
+pub async fn claude_past_sessions(app: AppHandle, repo: String) -> Result<PastListing, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (projects, sessions) = claude_dirs()?;
+        let base = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| AppError::new("앱 데이터 경로를 찾을 수 없습니다."))?;
+        let listed = core_lib::past::list_past(&projects, &base, &repo, |paths| {
+            core_lib::past::probe(&sessions, paths)
+        })
+        .map_err(|e| {
+            eprintln!("claude_past_sessions: 지난 세션을 읽지 못했습니다 ({e})");
+            AppError::new(io_message("Past session lookup", &e))
+        })?;
+        let mut open = super::runtime::open_sessions(&app)?;
+        let sessions = listed
+            .into_iter()
+            .map(|session| PastRow { open_in_app: open.remove(&session.uuid), session })
+            .collect();
+        Ok(PastListing { sessions, no_start: core_lib::past::no_start(&repo) })
+    })
+    .await
+    .map_err(|_| AppError::new("Past session lookup task failed"))?
+}
+
+/// May past session `uuid`, started in `cwd`, be opened now? Asked when its row is
+/// pressed; [`super::runtime::claude_open_or_attach`] asks once more.
+#[tauri::command]
+pub async fn claude_check_past(
+    app: AppHandle,
+    uuid: String,
+    cwd: String,
+) -> Result<core_lib::past::OpenCheck, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (projects, sessions) = claude_dirs()?;
+        let open = super::runtime::open_sessions(&app)?;
+        Ok(core_lib::past::check_past(&projects, &uuid, &cwd, open.get(&uuid).map(String::as_str), |paths| {
+            core_lib::past::probe(&sessions, paths)
+        }))
+    })
+    .await
+    .map_err(|_| AppError::new("Past session check task failed"))?
+}
+
 /// Load a saved session's full timeline snapshot, to seed the panel on reopen.
 #[tauri::command]
 pub fn claude_session_snapshot(

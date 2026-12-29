@@ -15,6 +15,9 @@ export interface OpenParams {
   spawnCwd?: string;
   /** 인수 직전 live 재검증 요청 — **1회성**. */
   adoptPending?: boolean;
+  /** 주점에서 고른 지난 세션 — 띄우기 직전에 다른 곳에서 열렸는지 확인하라는
+   * 요청. **1회성**이고, 열지 못하면 남아서 다음에 열 때도 확인한다. */
+  resumePast?: boolean;
   /** 최초 1회 주입 프롬프트 — 1회성. */
   seed?: string;
   /** 스폰 때 못박을 모델 별칭(`--model`) — **유지**. 세션의 모델은 스폰 인자라
@@ -26,17 +29,18 @@ export interface OpenParams {
   effort?: string;
 }
 
-/** `claude_open_or_attach`에 보낼 cwd·adopt 인자. */
+/** `claude_open_or_attach`에 보낼 cwd·adopt·resumePast 인자. */
 export function openArgs(
   params: OpenParams,
   project: string | null,
-): { cwd: string | null; adopt: boolean } {
+): { cwd: string | null; adopt: boolean; resumePast?: true } {
   return {
     cwd: params.spawnCwd ?? project,
     // spawnCwd로 유도하면 안 된다: 인수는 한 번 일어나는 사건이고, 그 뒤로 이
     // 세션은 앱 소유다. 계속 켜져 있으면 같은 디렉토리의 무관한 claude 하나가
     // 앱이 자기 세션을 여는 것까지 막는다(감사 B1).
     adopt: params.adoptPending === true,
+    resumePast: params.resumePast === true ? true : undefined,
   };
 }
 
@@ -52,5 +56,6 @@ export function paramsAfterOpen<T extends OpenParams>(
     sessionUuid: opened.session_uuid,
     seed: undefined,
     adoptPending: undefined,
+    resumePast: undefined,
   };
 }
